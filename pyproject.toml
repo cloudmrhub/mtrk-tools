@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mtrk-tools"
+version = "0.1.0"
+description = "Edit and validate mtrk SDL (.mtrk) sequence files"
+requires-python = ">=3.9"
+dependencies = ["pydantic>=2"]
+
+[project.optional-dependencies]
+check = ["pypulseq", "numpy"]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
