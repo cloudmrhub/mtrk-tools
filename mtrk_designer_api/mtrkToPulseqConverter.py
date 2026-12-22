@@ -12,8 +12,8 @@ import json
 from SDL_read_write.pydanticSDLHandler import *
 
 ## Name of the file to convert from mtrk to Pulseq format
-fileToConvert = 'C:/Users/artiga02/Downloads/output_sdl_file_radial.mtrk'
-outputFile = 'C:/Users/artiga02/Downloads/output_sdl_file_radial.seq'
+#fileToConvert = 'C:/Users/artiga02/Downloads/output_sdl_file_radial.mtrk'
+#outputFile = 'C:/Users/artiga02/Downloads/output_sdl_file_radial.seq'
 
 def mtrkToPulseqConverter(fileToConvert = "test.mtrk", outputFile = "test.seq"):
     """
@@ -659,9 +659,9 @@ def buildPulseqSequence(seq, indexList, actionList, stepInfoList, ctrList):
 #print("Pulseq file to create: ")
 #outputFile = input()
 
-fileToConvert = "mprage.mtrk"
-outputFile = "mprage.seq"
+#fileToConvert = "mprage.mtrk"
+#outputFile = "mprage.seq"
 #fileToConvert = "se3d.mtrk"
 #outputFile = "se3d.seq"
 
-mtrkToPulseqConverter(fileToConvert, outputFile)
+#mtrkToPulseqConverter(fileToConvert, outputFile)
