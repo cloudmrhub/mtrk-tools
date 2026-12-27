@@ -10,8 +10,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Union
 from typing_extensions import Literal, Any 
-from pydantic import BaseModel, SerializeAsAny, Extra, root_validator
-from decimal import Decimal
+from pydantic import BaseModel, SerializeAsAny, Extra, root_validator, field_validator
 
 ### file section
 class File(BaseModel):
@@ -50,12 +49,27 @@ class Settings(BaseModel):
 class Info(BaseModel):
     description: str = "default_description"
     slices: int = 9999
-    fov: int = 9999 # in [mm]
-    dz: int = 5 # slice thickness in mm
+    # in [mm]; one number for a square FOV, else [read, phase(, slice)]
+    fov: Union[int, float, List[Union[int, float]]] = 9999
+    dz: Union[int, float] = 5 # slice thickness in mm
     is3D: bool = False
     pelines: int = 9999
     seqstring: str = "default_seqstring"
     reconstruction: str = "default_reconstruction"
+
+
+### system section
+class System(BaseModel): # default is a Siemens Skyra
+    # limits of the scanner hardware; the defaults apply to files without
+    # a "system" section, and to entries which the section leaves out
+    gmax_mTm: Union[int, float] = 45             # max gradient amplitude [mT/m]
+    slew_mTm_ms: Union[int, float] = 200         # max slew rate [mT/m/ms]
+    rf_ringdown_time_us: Union[int, float] = 20
+    rf_dead_time_us: Union[int, float] = 100
+    adc_dead_time_us: Union[int, float] = 10
+
+    class Config:
+        extra = Extra.forbid  # a misspelled limit must not be ignored
 
 
 ### instructions section
@@ -130,11 +144,29 @@ class RunBlock(Step):
     block: str = "default_block"
 
 
+def register_index(value):
+    """
+    Number of a float register. The driver reads it as an integer, so it must
+    not be written as text. The UI can deliver text or an empty field.
+    """
+    if value is None or value == "":
+        return 0
+    if isinstance(value, str):
+        number = float(value)
+        return int(number) if number.is_integer() else value
+    return value
+
+
 class Calc(Step):
     action: Literal["calc"] = "calc"
     type: str = "default_type"
-    float: Decimal = 9.999
+    float: int = 0      # float register
     increment: int = 9999
+
+    class Config:
+        validate_assignment = True
+
+    _register = field_validator("float", mode="before")(register_index)
 
 
 class Init(Step):
@@ -175,15 +207,20 @@ class Adc(Step):
     action: Literal["adc"] = "adc"
     object: str = "default_object"
     time: Union[int, EquationRef] = 9999
-    frequency: int = 9999
-    phase: int = 9999
+    frequency: Union[int, float, EquationRef] = 0  # frequency offset [Hz]
+    phase: Union[int, float, EquationRef] = 0      # phase offset [deg]
     added_phase: AddedPhase  
     mdh: dict[str, MdhOption]
 
 
 class AddedPhase(BaseModel):
     type: str = "default_added_phase_type"
-    float: Decimal = 9.999
+    float: int = 0      # float register
+
+    class Config:
+        validate_assignment = True
+
+    _register = field_validator("float", mode="before")(register_index)
 
 
 class MdhOption(BaseModel):
@@ -243,7 +280,7 @@ class RfExcitation(Object):
     duration: int = 9999
     initial_phase: int = 9999
     freq_offset: Union[int, EquationRef] = 0
-    thickness: int = 9999
+    thickness: Union[int, float] = 9999 # in mm
     flipangle: int = 9999
     purpose: str = "default_purpose"
 
@@ -296,6 +333,7 @@ class PulseSequence(BaseModel):
     file: File = File()
     settings: Settings = Settings()
     infos: Info = Info()
+    system: System = System()
     instructions: dict[str, Instruction] = {}
     objects: dict[str, SerializeAsAny[Object]] = {}
     arrays: dict[str, GradientTemplate] = {}

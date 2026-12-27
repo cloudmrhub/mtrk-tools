@@ -10,12 +10,15 @@ from ReadoutBlocks.mtrkReadoutBlockGenerator import add_cartesian_readout
 import json
 import jsbeautifier
 import re
+import numpy as np
 
-def se2dms_generator():
+def se2dms_generator(system: System = None):
     """
     Generates a spin echo 2D multislice sequence data object.
 
     Args:
+        system (System): hardware limits, the defaults if None. They are written
+            to the file and used to design the gradients and the readout.
 
     Returns:
         SequenceData: The created sequence data object.
@@ -23,6 +26,8 @@ def se2dms_generator():
 
     ### Creating the sequence data object
     sequence_data = PulseSequence()
+    sequence_data.system = System() if system is None else system
+    system = sequence_data.system
     
     ### Filling the header part of the SDL file
 
@@ -75,19 +80,21 @@ def se2dms_generator():
     grad_slisel_amplitude = round(G_slice * 1e3, 2)  # convert to mT/m
 
     dt = 10  # 10 µs
-    ramp = 400
+    # the RF pulse starts and ends a ramp time from the ends of the gradient
+    ramp = max(400, int(np.ceil(max(system.rf_dead_time_us,
+                                    system.rf_ringdown_time_us) / dt)) * dt)
     plateau = 256 * dt
     grad_slisel_waveform, amp, grad_slisel_ru_us, rd_us, pt_us = trap_grad(ramp, ramp, plateau, dt)
 
     # Generating slice refocusing gradient
     # slice_selection_half_area = (((ramp + plateau))/2)*grad_slisel_amplitude
     slice_selection_half_area = np.sum(grad_slisel_waveform)*grad_slisel_amplitude/2*10  # take discretization into account
-    grad_sliref_waveform, grad_sliref_amplitude, ru_us, rd_us, pt_us = ramp_sampled_trap_grad(slice_selection_half_area, 22, 45, dt)
+    grad_sliref_waveform, grad_sliref_amplitude, ru_us, rd_us, pt_us = ramp_sampled_trap_grad(slice_selection_half_area, system.gmax_mTm, system.slew_mTm_ms, dt)
 
     # Generating crusher gradients
     dephasing = 10 * np.pi
     crusher_gradient_area = (dephasing*1e3) / (2*np.pi*gamma*1e-6 * 5e-3)  # in mT/m/s
-    grad_crush_waveform, grad_crush_amplitude, ru_us, rd_us, pt_us = ramp_sampled_trap_grad(crusher_gradient_area, 22, 45, dt)
+    grad_crush_waveform, grad_crush_amplitude, ru_us, rd_us, pt_us = ramp_sampled_trap_grad(crusher_gradient_area, system.gmax_mTm, system.slew_mTm_ms, dt)
     for i, value in enumerate(grad_crush_waveform[0]):
         grad_crush_waveform[0][i] = np.round(value, 4)  # rounding to 4 decimal places for mT/m
 
@@ -469,7 +476,8 @@ def se2dms_generator():
                           "block_SE", 
                           "block_spoiler", 
                           sequence_data.infos.fov,
-                          sequence_data.infos.pelines)
+                          sequence_data.infos.pelines,
+                          system = system)
 
     return sequence_data
 

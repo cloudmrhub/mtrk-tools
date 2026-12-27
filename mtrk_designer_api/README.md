@@ -29,5 +29,13 @@ Additionnaly, requirements.txt helps setting the local environment by intalling 
 # How to run it
 An example sequence is provided in se2d_generator, py. For more details, a tutorial is available on the main project [page](https://github.com/mtrk-dev).
 
+# System limits
+An SDL file can hold the hardware limits in an optional `system` section (gradient amplitude and slew rate, RF dead and ringdown time, ADC dead time). The generators and readout blocks take them as a `System` object, and `mtrkToPulseqConverter` reports violations without changing any event. See the [SDL documentation](https://mtrk-dev.github.io/doc/sdl/#system-section).
+
+```python
+from SDL_read_write.pydanticSDLHandler import System
+mprage_generator(system=System(gmax_mTm=45, rf_dead_time_us=100))
+```
+
 # Questions?
 You can contact me at anais.artiges@gmail.org

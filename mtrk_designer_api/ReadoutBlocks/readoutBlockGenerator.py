@@ -11,24 +11,56 @@ outputFilename = 'updated_sdl.mtrk'
 insertion_block = "block_spinEcho" # block name to insert 
 previous_block = "block_refocusing" # previous step name
 
+def cartesianGeometry(infos):
+    """
+    FOV [mm] and resolution for the cartesian readout, from the infos section.
+    """
+    resolution = infos.pelines
+    if isinstance(infos.fov, list) and len(infos.fov) == 3:
+        resolution = [infos.pelines, infos.pelines, infos.slices]
+    return infos.fov, resolution
+
+def findNextBlock(base_sequence, insertion_block, previous_block):
+    """
+    Name of the first block which runs after previous_block, in the same list of
+    steps, and ends with a mark; its mark absorbs the readout for TR. None if
+    there is no such block.
+    """
+    if insertion_block not in base_sequence.instructions:
+        insertion_block = "main"
+    steps = findStepList(base_sequence.instructions[insertion_block].steps,
+                         previous_block)
+    if steps is None:
+        raise ValueError(f"{previous_block} is not run in {insertion_block}")
+    names = [getattr(step, "block", None) for step in steps]
+    for name in names[names.index(previous_block) + 1:]:
+        if name is not None and any(step.action == "mark" for step
+                        in base_sequence.instructions[name].steps):
+            return name
+    return None
+
 ## Generating a readout block and inserting it in the base sequence
 ## Getting fov and resolution from base sequence
 def automaticReadoutBlockGenerator(readoutType = readoutType, inputFilename = inputFilename, 
-                          insertion_block = insertion_block, previous_block = previous_block):
+                          insertion_block = insertion_block, previous_block = previous_block,
+                          outputFilename = outputFilename):
     ## Opening the base sequence file and loading it into a PulseSequence object
     with open(inputFilename) as sdlFile:
         sdlData = json.load(sdlFile)
         base_sequence = PulseSequence(**sdlData)
 
     ## Setting the fov and resolution according to the base sequence object
-    fov = base_sequence.infos.fov * 1e-2 # imaging field of view
+    # imaging field of view, for the non-cartesian readouts
+    fov = None if readoutType == "cartesian" else base_sequence.infos.fov * 1e-2
     resolution = base_sequence.infos.pelines # resolution
     
 
     ## Adding the readout block to the base sequence
     if readoutType == "cartesian":
         print("+-+-+ Generating cartesian readout")
-        output_sequence = add_cartesian_readout(base_sequence, insertion_block, previous_block, fov, resolution)
+        next_block = findNextBlock(base_sequence, insertion_block, previous_block)
+        output_sequence = add_cartesian_readout(base_sequence, insertion_block, previous_block, next_block,
+                                                *cartesianGeometry(base_sequence.infos))
     elif readoutType == "radial":
         print("+-+-+ Generating radial readout")
         output_sequence = add_radial_readout(base_sequence, insertion_block, previous_block, fov, resolution)
@@ -50,7 +82,8 @@ def automaticReadoutBlockGenerator(readoutType = readoutType, inputFilename = in
 ## Force setting fov and resolution
 def manualReadoutBlockGenerator(readoutType = readoutType, inputFilename = inputFilename, 
                           insertion_block = insertion_block, previous_block = previous_block,
-                          fov = 260, resolution = 128):
+                          fov = 260, resolution = 128,
+                          outputFilename = outputFilename):
     ## Opening the base sequence file and loading it into a PulseSequence object
     with open(inputFilename) as sdlFile:
         sdlData = json.load(sdlFile)
@@ -58,12 +91,14 @@ def manualReadoutBlockGenerator(readoutType = readoutType, inputFilename = input
 
     ## Setting the base sequence fov and resolution according to the provided values
     base_sequence.infos.fov = fov # imaging field of view
-    fov = fov * 1e-2
+    fov = fov * 1e-2 # for the non-cartesian readouts
     base_sequence.infos.pelines = resolution # resolution (warning, this is not changing the iteration number for now)
     
     ## Adding the readout block to the base sequence
     if readoutType == "cartesian":
-        output_sequence = add_cartesian_readout(base_sequence, insertion_block, previous_block, fov, resolution)
+        next_block = findNextBlock(base_sequence, insertion_block, previous_block)
+        output_sequence = add_cartesian_readout(base_sequence, insertion_block, previous_block, next_block,
+                                                *cartesianGeometry(base_sequence.infos))
     elif readoutType == "radial":
         output_sequence = add_radial_readout(base_sequence, insertion_block, previous_block, fov, resolution)
     elif readoutType == "spiral":

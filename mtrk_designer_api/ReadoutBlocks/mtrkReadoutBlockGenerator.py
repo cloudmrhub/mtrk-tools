@@ -16,31 +16,76 @@ def findMarkStep(base_sequence, blockName):
     return mark_step
 
 
+def findStepList(steps, blockName):
+    """
+    The list of steps, at this level or inside a loop, which runs blockName.
+    """
+    if any(getattr(step, "block", None) == blockName for step in steps):
+        return steps
+    for step in steps:
+        if step.action == "loop":
+            found = findStepList(step.steps, blockName)
+            if found is not None:
+                return found
+    return None
+
+
+def insertRunBlock(base_sequence, insertion_block, previous_block, new_block):
+    """
+    Runs new_block after the last run of previous_block in insertion_block.
+    """
+    steps = findStepList(base_sequence.instructions[insertion_block].steps,
+                         previous_block)
+    if steps is None:
+        raise ValueError(f"{previous_block} is not run in {insertion_block}")
+    index = max(i for i, step in enumerate(steps)
+                if getattr(step, "block", None) == previous_block)
+    steps.insert(index + 1, RunBlock(action="run_block", block=new_block))
+
+
+def grid_time_us(time_us):
+    # nearest point of the 10 us hardware grid (halves round up); plain int()
+    # truncation of floating point times loses a whole grid step
+    return int(np.floor(time_us / 10 + 0.5 + 1e-6)) * 10
+
+
 def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_block, fov, resolution,
-                          gamp = 20, gslew = 45,dt = 1e-5):
+                          system = None, dt = 1e-5):
+    # fov [mm] and resolution are ordered (read, phase, slice) and take one number
+    #   (square; 3D if infos.is3D), two (2D) or three (3D) numbers,
+    #   see rwg.parse_cartesian_geometry
     # dt: hardware dwell time [s]
-    # gamp: max gradient amplitude in mT/m
-    # gslew: max slew rate in mT/m/ms
+    # system: System object with the hardware limits, base_sequence.system if None
+    system = base_sequence.system if system is None else system
     dirx = 1 # x direction, -1 left to right, 1 right to left # Blocked to -1?
     diry = -1 # y direction, -1 posterior-anterior, 1 anterior-posterior
     dirz = -1 # z direction, -1 feet-head, 1 head-feet, for 3D
     
+    _, matrix, is3D = rwg.parse_cartesian_geometry(fov, resolution, base_sequence.infos)
+
     ## Generating cartesian trajectory
-    blocks, time_before_center, time_after_center = rwg.cartesian(fov, resolution, dt, gamp, gslew, 
+    blocks, time_before_center, time_after_center = rwg.cartesian(fov, resolution, dt, system, 
                                                base_sequence.infos, dirx, diry, dirz)
     
+    ## Block durations on the 10 us grid
+    before_center_us = grid_time_us(time_before_center * 1e3)
+    after_center_us = grid_time_us((time_before_center + time_after_center) * 1e3) - before_center_us
+
     ## Ensuring TE is properly set
     # print("time_before_center ", time_before_center)
     if(type(base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time) == EquationRef):
-        base_sequence.equations[base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time.equation].equation += str(-int(time_before_center*1e2)*10)
+        base_sequence.equations[base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time.equation].equation += str(-before_center_us)
     else:
-        base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time -= int(time_before_center*1e2)*10
+        base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time -= before_center_us
     
     ## Ensuring TR is properly set
-    if(type(base_sequence.instructions[next_block].steps[findMarkStep(base_sequence, next_block)].time) == EquationRef):
-        base_sequence.equations[base_sequence.instructions[next_block].steps[findMarkStep(base_sequence, next_block)].time.equation].equation += str(-int(time_after_center*1e2)*10)
+    if next_block is None:
+        print(f"no block with a mark after {previous_block}: "
+              f"the readout adds {after_center_us} us to the sequence")
+    elif(type(base_sequence.instructions[next_block].steps[findMarkStep(base_sequence, next_block)].time) == EquationRef):
+        base_sequence.equations[base_sequence.instructions[next_block].steps[findMarkStep(base_sequence, next_block)].time.equation].equation += str(-after_center_us)
     else:
-        base_sequence.instructions[next_block].steps[findMarkStep(base_sequence, next_block)].time -= int(time_after_center*1e2)*10
+        base_sequence.instructions[next_block].steps[findMarkStep(base_sequence, next_block)].time -= after_center_us
 
     ## Finding insertion block
     for instruction in base_sequence.instructions.keys():
@@ -57,12 +102,7 @@ def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_b
     insertion_block = updated_insertion_block
 
     ## Inserting block_cartesian after the previous block
-    target_runblock = RunBlock(action='run_block', block=previous_block)
-    previous_block_index = None
-    for i, obj in enumerate(base_sequence.instructions[insertion_block].steps):
-        if isinstance(obj, RunBlock) and obj.block == target_runblock.block:
-            previous_block_index = i
-    base_sequence.instructions[insertion_block].steps.insert(int(previous_block_index) + 1, RunBlock(action = "run_block", block = "block_cartesian"))
+    insertRunBlock(base_sequence, insertion_block, previous_block, "block_cartesian")
 
     ## Creating a main loop
 
@@ -135,19 +175,19 @@ def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_b
                                               equation = equationName)
                 base_sequence.equations.update({equationName : {}})
                 print("equation" + blocks[block_index][index][3])
-                if base_sequence.infos.is3D or ( ( not base_sequence.infos.is3D ) and base_sequence.infos.slices > 1 ):
+                if is3D or base_sequence.infos.slices > 1:
                     equation = blocks[block_index][index][3].replace("counter3D", "ctr(2)").replace("counterPE", "ctr(3)") ## TO DO make counter variable
                 else:
                     equation = blocks[block_index][index][3].replace("counterPE", "ctr(2)") ## TO DO make counter variable
                 base_sequence.equations[equationName].update({"equation" : equation})
                 gradient = GradWithAmplitude(axis = blocks[block_index][index][2], 
                                              object = object_name, 
-                                             time = int(blocks[block_index][index][4]*1e5),
+                                             time = grid_time_us(blocks[block_index][index][4] * 1e5),
                                              amplitude = variableAmplitude)
             else:
                 gradient = Grad(axis = blocks[block_index][index][2], 
                                 object = object_name, 
-                                time = int(blocks[block_index][index][4]*1e5))
+                                time = grid_time_us(blocks[block_index][index][4] * 1e5))
             base_sequence.instructions["block_cartesian"]["steps"].append(gradient)    
         ## Creating ADC events, along with their respective objects       
         elif blocks[block_index][index][2] == "adc":
@@ -166,9 +206,9 @@ def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_b
             ## Warning, the mdh is not properly set for now.
             mdhOptionsDict = { "line": MdhOption(type = "counter", counter = block_index), 
                                "first_scan_slice": MdhOption(type = "counter", counter = block_index, target = 0),
-                               "last_scan_slice": MdhOption(type = "counter", counter = block_index, target = resolution)}
+                               "last_scan_slice": MdhOption(type = "counter", counter = block_index, target = matrix[1])}
             adc = Adc(object = object_name, 
-                      time = int(blocks[block_index][index][4]*1e5), 
+                      time = grid_time_us(blocks[block_index][index][4] * 1e5), 
                       frequency = 0, 
                       phase = 0, 
                       added_phase = AddedPhase(type = "float", 
@@ -182,17 +222,17 @@ def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_b
 
     return base_sequence
 
-def add_radial_readout(base_sequence, insertion_block, previous_block, fov, resolution):
+def add_radial_readout(base_sequence, insertion_block, previous_block, fov, resolution,
+                       system = None):
+    system = base_sequence.system if system is None else system
     dt = 1e-5  # hardware dwell time [s]
-    gamp = 20 # max gradient amplitude in mT/m
-    gslew = 140 # max slew rate in mT/m/ms
     n_spokes = resolution # Is that okay?
     theta = 111.25 * np.pi / 180 # golden angle in radians
     # theta = 2*np.pi/n_spokes # angle between spokes (use golden angle?)
     # print("theta ", theta)  # right unit?
 
     ## Generating radial trajectory
-    blocks, time_before_center = rwg.radial(fov, n_spokes, theta, dt, gamp, gslew)
+    blocks, time_before_center = rwg.radial(fov, n_spokes, theta, dt, system)
 
     ## Ensuring TE is properly set
     # print("time_before_center ", time_before_center) 
@@ -216,12 +256,7 @@ def add_radial_readout(base_sequence, insertion_block, previous_block, fov, reso
     insertion_block = updated_insertion_block
 
     ## Inserting block_radial after the previous block
-    target_runblock = RunBlock(action='run_block', block=previous_block)
-    previous_block_index = None
-    for i, obj in enumerate(base_sequence.instructions[insertion_block].steps):
-        if isinstance(obj, RunBlock) and obj.block == target_runblock.block:
-            previous_block_index = i
-    base_sequence.instructions[insertion_block].steps.insert(int(previous_block_index) + 1, RunBlock(action = "run_block", block = "block_radial"))
+    insertRunBlock(base_sequence, insertion_block, previous_block, "block_radial")
 
     ## Creating a main loop
 
@@ -337,13 +372,13 @@ def add_radial_readout(base_sequence, insertion_block, previous_block, fov, reso
 
     return base_sequence
 
-def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, resolution):
+def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, resolution,
+                       system = None):
+    system = base_sequence.system if system is None else system
     gts = 1e-5  # hardware dwell time [s]
-    gamp = 20 # max gradient amplitude in mT/m
-    gslew = 200 # max slew rate in T/m/ms
 
     ## Generating spiral trajectory
-    blocks, time_before_center, spiral_array, k, t, s = rwg.spiral_arch(fov, resolution, gts, gslew, gamp)
+    blocks, time_before_center, spiral_array, k, t, s = rwg.spiral_arch(fov, resolution, gts, system)
     spiral_array = np.transpose(spiral_array)  # Transpose to get the correct shape
     
     ## Ensuring TE is properly set
@@ -368,12 +403,7 @@ def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, reso
     insertion_block = updated_insertion_block
 
     ## Inserting block_spiral after the previous block
-    target_runblock = RunBlock(action='run_block', block=previous_block)
-    previous_block_index = None
-    for i, obj in enumerate(base_sequence.instructions[insertion_block].steps):
-        if isinstance(obj, RunBlock) and obj.block == target_runblock.block:
-            previous_block_index = i
-    base_sequence.instructions[insertion_block].steps.insert(int(previous_block_index) + 1, RunBlock(action = "run_block", block = "block_spiral"))
+    insertRunBlock(base_sequence, insertion_block, previous_block, "block_spiral")
 
     ## Creating a main loop
 
@@ -496,19 +526,19 @@ def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, reso
     return base_sequence
 
 
-def add_epi_readout(base_sequence, insertion_block, previous_block, fov, resolution):
+def add_epi_readout(base_sequence, insertion_block, previous_block, fov, resolution,
+                    system = None):
+    system = base_sequence.system if system is None else system
     n = resolution # resolution (# of pixels (square). N = etl*nl, where etl = echo-train-len
         # and nl = # leaves (shots). nl default 1.)
     etl = resolution # echo train length
-    gamp = 20 # max gradient amplitude in mT/m
-    gslew = 140 # max slew rate in mT/m/ms
     offset = 0 # used for multi-shot EPI goes from 0 to #shots-1
     dirx = -1 # x direction of EPI -1 left to right, 1 right to left # Blocked to -1?
     diry = -1 # y direction of EPI -1 bottom-top, 1 top-bottom
     dt = 1e-5
 
     ## Generating EPI trajectory
-    blocks, time_before_center = rwg.mtrk_epi(fov, n, etl, dt, gamp, gslew, offset, dirx, diry)
+    blocks, time_before_center = rwg.mtrk_epi(fov, n, etl, dt, system, offset, dirx, diry)
 
     ## Ensuring TE is properly set
     # print("time_before_center ", time_before_center)
@@ -532,12 +562,7 @@ def add_epi_readout(base_sequence, insertion_block, previous_block, fov, resolut
     insertion_block = updated_insertion_block
 
     ## Inserting block_epi after the previous block
-    target_runblock = RunBlock(action='run_block', block=previous_block)
-    previous_block_index = None
-    for i, obj in enumerate(base_sequence.instructions[insertion_block].steps):
-        if isinstance(obj, RunBlock) and obj.block == target_runblock.block:
-            previous_block_index = i
-    base_sequence.instructions[insertion_block].steps.insert(int(previous_block_index) + 1, RunBlock(action = "run_block", block = "block_epi"))
+    insertRunBlock(base_sequence, insertion_block, previous_block, "block_epi")
 
     ## Creating a main loop
 

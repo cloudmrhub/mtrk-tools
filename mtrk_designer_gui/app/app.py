@@ -13,6 +13,7 @@ sys.path.append(os.path.join(path, "ReadoutBlocks"))
 from backendToUi import create_sdl_from_ui_inputs
 from readoutBlockGenerator import automaticReadoutBlockGenerator
 from mtrkToPulseqConverter import mtrkToPulseqConverter
+from SDL_read_write.pydanticSDLHandler import System
 from simpleWaveformGenerator import trap_grad, min_trap_grad, ramp_sampled_trap_grad, pulse_designer
 
 import webbrowser
@@ -20,10 +21,17 @@ from threading import Timer
 
 app = Flask(__name__)
 
+# generated files are written next to app.py, where send_file looks for relative
+# paths, whatever directory the app is started from
+output_mtrk = os.path.join(app.root_path, "output.mtrk")
+output_seq = os.path.join(app.root_path, "output.seq")
+updated_mtrk = os.path.join(app.root_path, "updated_sdl.mtrk")
+
 @app.route("/")
 def index():
     message = {}
-    return render_template('index.html', message=message)
+    return render_template('index.html', message=message,
+                           system_defaults=System().model_dump())
 
 @app.route('/process', methods=['POST'])
 def process():
@@ -43,11 +51,12 @@ def process():
     block_to_duration = data["block_to_duration"]
     block_number_to_block_object = data["block_number_to_block_object"]
     events = data['events']
+    child_blocks = data.get('child_blocks', {})
 
     # embed events in the block to box objects.
     for block_name in events:
         block_events = events[block_name]
-        for event in block_events:
+        for index, event in enumerate(block_events):
             event_object = {"axis": "event"}
             for key in event:
                 if key == "bsPlacement" or key == "bsToggle":
@@ -56,21 +65,29 @@ def process():
                     event_object["type"] = event[key]
                 else:
                     event_object[key] = event[key]
-            block_to_box_objects[block_name].append(event_object)
+            # calc, init and sync steps go ahead of the events of the block
+            block_to_box_objects[block_name].insert(
+                        index, event_object)
 
     create_sdl_from_ui_inputs(block_to_box_objects, block_structure, block_to_loops, \
-                              block_to_duration, block_number_to_block_object, configurations)
+                              block_to_duration, block_number_to_block_object, configurations,
+                              output_file = output_mtrk,
+                              child_blocks = child_blocks)
 
-    if os.path.isfile("output.mtrk"):
-       return send_file('output.mtrk')
+    if os.path.isfile(output_mtrk):
+       return send_file(output_mtrk)
 
 @app.route('/convert', methods=['GET'])
 def convert():
     # can simply use the last generated output.mtrk as input.
-    mtrkToPulseqConverter(fileToConvert = "output.mtrk", outputFile = "output.seq")
+    violations = mtrkToPulseqConverter(fileToConvert = output_mtrk,
+                                       outputFile = output_seq,
+                                       plot = False)
 
-    if os.path.isfile("output.seq"):
-        return send_file('output.seq')
+    if os.path.isfile(output_seq):
+        response = send_file(output_seq)
+        response.headers["X-System-Violations"] = json.dumps(violations)
+        return response
 
 @app.route('/update', methods=['POST'])
 def update():
@@ -91,11 +108,12 @@ def update():
         return jsonify({"error": "Invalid readout type in block name"}), 400
 
     # can simply use the last generated output.mtrk as input.
-    automaticReadoutBlockGenerator(readoutType = readoutType, inputFilename = "output.mtrk",
-                            insertion_block = insertion_block, previous_block = previous_block)
+    automaticReadoutBlockGenerator(readoutType = readoutType, inputFilename = output_mtrk,
+                            insertion_block = insertion_block, previous_block = previous_block,
+                            outputFilename = updated_mtrk)
 
-    if os.path.isfile("updated_sdl.mtrk"):
-       return send_file('updated_sdl.mtrk')
+    if os.path.isfile(updated_mtrk):
+       return send_file(updated_mtrk)
 
 @app.route('/waveform', methods=['POST'])
 def generate_waveform():

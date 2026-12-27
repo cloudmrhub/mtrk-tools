@@ -57,6 +57,8 @@ with open('gre2d.mtrk') as sdlFile:
 ### Defining SDL file initialization
 fileInit = File(version = 1, measurement = "abc", system = "Skyra-XQ")
 settingsInit = Settings(readout_os = 2)
+systemInit = System()  # hardware limits
+sequence_data.system = systemInit
 infoInit = Info(description = "MiniFlash equivalent", slices = 2, fov = 300, 
                 pelines = 128, seqstring = "YARRA", reconstruction = 
                 "%SiemensIceProgs%\\IceProgram2D")

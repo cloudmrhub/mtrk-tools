@@ -195,6 +195,9 @@
         // Parameters that are passed to IDEA (without impact on the sequence execution)
         // E.g., values that should be written into the DICOM tags
     },
+    "system": {
+        // Limits of the MR system hardware (optional, see "System Section")
+    },
     "instructions": {        
         // Blocks with instructions (actions) that are executed during the sequence run
     },
@@ -212,6 +215,45 @@
     }   
 }
 </code></pre>
+
+<div style="margin-bottom: 30px; font-size: 0px;">&nbsp;</div>
+
+<h4 id="system-section">
+<div style="margin-bottom: 20px;"><i class="fas fa-minus" style="color: #c4a987; font-size: 24px; margin-right: 8px;"></i>System Section</div>
+
+</h4>
+
+<p>The <code>system</code> section holds the hardware limits for which the sequence is designed. The section and each of its entries are optional; the default applies to whatever is left out. Unknown entries are rejected, so that a misspelled limit is not ignored.</p>
+
+<pre><code class="language-json">"system": {
+    "gmax_mTm": 45,
+    "slew_mTm_ms": 200,
+    "rf_ringdown_time_us": 20,
+    "rf_dead_time_us": 100,
+    "adc_dead_time_us": 10
+}
+</code></pre>
+
+<table class="table table-sm">
+<thead><tr><th>Entry</th><th>Unit</th><th>Default</th><th>Limit</th></tr></thead>
+<tbody>
+<tr><td><code>gmax_mTm</code></td><td>mT/m</td><td>45</td><td>Highest gradient amplitude per axis</td></tr>
+<tr><td><code>slew_mTm_ms</code></td><td>mT/m/ms (= T/m/s)</td><td>200</td><td>Highest gradient slew rate per axis</td></tr>
+<tr><td><code>rf_ringdown_time_us</code></td><td>&#181;s</td><td>20</td><td>Time needed after an RF pulse before its block ends</td></tr>
+<tr><td><code>rf_dead_time_us</code></td><td>&#181;s</td><td>100</td><td>Earliest start of an RF pulse within its block</td></tr>
+<tr><td><code>adc_dead_time_us</code></td><td>&#181;s</td><td>10</td><td>Time needed before and after an ADC within its block</td></tr>
+</tbody>
+</table>
+
+<p>Here a block is a Pulseq block: a set of events which overlap in time, together with the delay before them.</p>
+
+<p>How the section is used:</p>
+<ul>
+<li>The sequence generators and the readout blocks of <code>mtrk_designer_api</code> design gradients within these limits. In Python a <code>System</code> object is passed in, for example <code>mprage_generator(system=System(gmax_mTm=45))</code>.</li>
+<li>The Pulseq converter checks the limits and reports violations. It converts the file as written and never moves or rescales events.</li>
+<li>In the designer GUI the values are set under Settings &rarr; System Limits.</li>
+<li>The driver sequence (<code>mtrk_seq</code>) does not read the section; the limits of the scanner apply there.</li>
+</ul>
 
 <div style="margin-bottom: 30px; font-size: 0px;">&nbsp;</div>
 

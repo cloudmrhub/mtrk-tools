@@ -1,3 +1,13 @@
+// Hardware limits, the "system" section of the SDL file: [input field, default]
+// the defaults come from the System class of pydanticSDLHandler.py
+const system_fields = {
+    "gmax_mTm": ["#gmaxSystemInput", system_defaults.gmax_mTm],
+    "slew_mTm_ms": ["#slewSystemInput", system_defaults.slew_mTm_ms],
+    "rf_ringdown_time_us": ["#rfRingdownSystemInput", system_defaults.rf_ringdown_time_us],
+    "rf_dead_time_us": ["#rfDeadSystemInput", system_defaults.rf_dead_time_us],
+    "adc_dead_time_us": ["#adcDeadSystemInput", system_defaults.adc_dead_time_us]
+}
+
 // Hide the spinner by default
 $("#sdl-load-spinner").hide();
 
@@ -55,6 +65,7 @@ const step_size = 100;
 
 const block_colors = ["#cf7856", "#978eff", "#5343ff", "#ff0065", "#77b6df", "#457480", "#ba029c", "#31e658", "#ff7f50", "#9be5cc", "#facade", "#fab1ed", "#deface", "#c0ffee", "#beaded", "#a3b899", "#ffaa51", "#216c5c"]
 var block_color_counter = 0;
+var loaded_file_info = null;   // entries of a loaded file without form fields
 
 plot_to_box_objects_template = {
     'rf_chart': [],
@@ -945,7 +956,10 @@ $(document).ready(function() {
         });
     });
 
-    $("#generate-sdl-btn").click(function(){
+    $("#generate-sdl-btn").click(async function(){
+        let target = await choose_save_target();
+        if (target === null) return;   // cancelled
+        save_target = target;
         prepare_data_to_send("process");
     });
 
@@ -1074,6 +1088,9 @@ $(document).ready(function() {
     $('#events_modal_close_btn').click(function(){
         $('#eventsModal').modal('toggle');
     });
+
+    load_system_configurations(read_system_configurations());
+    $("#gmaxSystemInput, #slewSystemInput").change(update_waveform_limits);
 
     $("#settings_modal_close_btn").click(function(){
         $('#settingsModal').modal('toggle');
@@ -1321,23 +1338,28 @@ $(document).ready(function() {
             return;
         }
         reader.onload = function(e) {
+            let data_saved = false;
             try {
                 let text = reader.result;
                 text = text.replace(/main/g, main_block_str);
                 let data_sdl = JSON.parse(text);
                 save_data();
+                data_saved = true;
                 reload_data(JSON.parse(default_data_state));
                 populate_global_variables_with_sdl_data(data_sdl);
                 make_dummy_blocks();
                 load_block_data(main_block_str);
                 scale_boxes_amplitude();
                 reflect_loops_from_sdl();
-                block_color_counter = Object.keys(visited_blocks).length;
+                finish_sdl_load();
             } catch (e) {
-                fire_alert("Could not load SDL file");
+                let what = e instanceof SyntaxError ? "The file is not valid JSON. " : "";
+                fire_alert("Could not load SDL file. " + what + e.message);
                 console.log(e);
-                undo_data();
-                redo_stack = [];
+                if (data_saved) {   // nothing to undo if the file was not parsed
+                    undo_data();
+                    redo_stack = [];
+                }
             } finally {
                 $("#sdl-load-spinner").hide();
                 $("#sdl-upload-icon").show();
@@ -1855,10 +1877,27 @@ function save_modal_values(plot, trace_number) {
     let selected_phase_array_name = $('#phase-array-dropdown-btn').text();
     let flip = $('#flipAmplitudeCheck').is(':checked');
     let array_changed_flag = false;
-    if (selected_box_array_name != boxObj.array_info.name) {
+    let array_changed = selected_box_array_name != boxObj.array_info.name;
+    let rf_duration = null;
+    let rf_duration_changed = false;
+    if (boxObj.type == "rf") {
+        let entered = parseFloat($('#inputRfDuration').val());
+        rf_duration = entered > 0 ? entered : boxObj.rf_duration;
+        // another array without a new duration keeps the sample time
+        if (array_changed && rf_duration == boxObj.rf_duration) {
+            rf_duration = boxObj.rf_duration * array_name_to_array[selected_box_array_name].length
+                                              / boxObj.array_info.array.length;
+        }
+        rf_duration_changed = rf_duration != boxObj.rf_duration;
+        $('#inputRfDuration').val(rf_duration);
+    }
+    if (array_changed) {
         let new_array = array_name_to_array[selected_box_array_name];
-        change_box_array(plot, trace_number, parseFloat(input_start_time), new_array);
+        change_box_array(plot, trace_number, parseFloat(input_start_time), new_array, rf_duration);
         array_changed_flag = true;
+    } else if (rf_duration_changed) {
+        change_box_array(plot, trace_number, parseFloat(input_start_time),
+                         plot.data[trace_number]["y"], rf_duration);
     }
 
     // If the selected trace type is different than what it already is we change trace - fixed/variable.
@@ -1943,11 +1982,10 @@ function save_modal_values(plot, trace_number) {
             };
             let equation = $('#inputFreqOffsetEquationExpression').val();
             let equation_result = evaluate_equation(equation);
-            if (equation && equation_result && parseFloat(equation_result)) {
-                change_box_freq_offset(plot, trace_number, parseFloat(equation_result));
+            if (equation && Number.isFinite(parseFloat(equation_result))) {
                 boxObj.freq_offset = parseFloat(equation_result);
             } else {
-                fire_alert("Could not change start time using expression!");
+                fire_alert("Could not change frequency offset using expression!");
             }
         } else {
             boxObj.equation_freqoffset_info = {
@@ -2091,6 +2129,30 @@ function save_block_modal_values(plot, trace_number) {
     }
 }
 
+function read_system_configurations() {
+    let system = {};
+    for (let [key, [input, fallback]] of Object.entries(system_fields)) {
+        let value = $(input).val();
+        system[key] = value === "" || value === undefined ? fallback : Number(value);
+    }
+    return system;
+}
+
+// Older files and saved states have no system section: the defaults apply
+function load_system_configurations(system) {
+    for (let [key, [input, fallback]] of Object.entries(system_fields)) {
+        $(input).val(system && key in system ? system[key] : fallback);
+    }
+    update_waveform_limits();
+}
+
+// The waveform designer starts from the limits of the system
+function update_waveform_limits() {
+    let system = read_system_configurations();
+    $('#input_gmax').val(system["gmax_mTm"]);
+    $('#input_slew').val(system["slew_mTm_ms"]);
+}
+
 function save_configurations() {
     let configs = {};
     // File configs
@@ -2141,6 +2203,8 @@ function save_configurations() {
         'reconstruction': reconstruction,
         'resolution': resolution
     }
+    configs['system'] = read_system_configurations();
+    configs['loaded_info'] = loaded_file_info;
     return configs
 }
 
@@ -2156,10 +2220,12 @@ function load_configurations(configs) {
     // Info
     $('#descriptionInfoInput').val(configs['info']['description']);
     $('#slicesInfoInput').val(configs['info']['slices']);
-    $('#fovInfoInput').val(configs['info']['fov']);
+    $('#fovInfoInput').val([].concat(configs['info']['fov'])[0]);
     $('#seqstringInfoInput').val(configs['info']['seqstring']);
     $('#reconstructionInfoInput').val(configs['info']['reconstruction']);
     $('#resolutionInfoInput').val(configs['info']['resolution']);
+    // System limits
+    load_system_configurations(configs['system']);
 }
 
 function update_plot_config(shiftIsPressed) {
@@ -2211,6 +2277,7 @@ function reload_data(data) {
     block_number_to_block_object = data["block_number_to_block_object"];
     block_color_counter = data["block_color_counter"];
     block_to_loops = data["block_to_loops"];
+    loaded_file_info = data["loaded_file_info"] || null;
     array_name_to_array = data["array_name_to_array"];
     block_to_events_html = data["block_to_events_html"];
     block_to_anchor_time = data["block_to_anchor_time"];
@@ -2246,6 +2313,7 @@ function generate_current_data_state() {
         "block_to_duration": block_to_duration,
         "block_to_anchor_time": block_to_anchor_time,
         "block_to_anchor_relations": block_to_anchor_relations,
+        "loaded_file_info": loaded_file_info,
     }
     return current_state_data;
 }
@@ -2362,19 +2430,22 @@ function change_block_box_end_time(plot, trace_number, ending_point) {
     move_annotation(plot, trace_number-1, middle_point);
 }
 
-function change_box_array(plot, trace_number, starting_point, new_array) {
+// time between the samples of an RF box in ms
+function rf_sample_step(samples, rf_duration) {
+    return rf_duration > 0 ? rf_duration / samples : 2 / step_size;
+}
+
+function change_box_array(plot, trace_number, starting_point, new_array, rf_duration) {
     let y = new_array;
     let line = plot.data[trace_number]["line"];
     let hovertemplate = plot.data[trace_number]["hovertemplate"];
     let shape_number = (trace_number-1)*2;
 
-    let multiplier = 1;
-    if (plot.id == "rf_chart") {
-        multiplier = 2;
-    }
+    let sample_step = 1 / step_size;
+    if (plot.id == "rf_chart") sample_step = rf_sample_step(y.length, rf_duration);
     let x_data = []
     for (let i=0; i<y.length; i+=1) {
-        x_data.push(starting_point+ multiplier*(i/step_size));
+        x_data.push(starting_point + i*sample_step);
     }
     let data = {};
     data["y"] = y;
@@ -2387,7 +2458,7 @@ function change_box_array(plot, trace_number, starting_point, new_array) {
     Plotly.addTraces(plot, data, trace_number);
 
     // Update the box shape according to the new trace array
-    let ending_point = starting_point + multiplier*(y.length/step_size);
+    let ending_point = starting_point + y.length*sample_step;
     update_box_shape(plot, shape_number, starting_point, ending_point);
     move_vertical_line_shape(plot, shape_number+1, starting_point);
 }
@@ -2736,7 +2807,7 @@ function select_box(trace_number, plot) {
     } else {
         let color = "rgb(129, 133, 137)";
         if (boxObj.block != null) {
-            color = block_colors[boxObj.block];
+            color = block_colors[boxObj.block % block_colors.length];
         }
         shapes[shape_number]["line"] =  {
             color: color,
@@ -2767,7 +2838,7 @@ function select_block(block_number) {
 
 function update_trace(trace_number, plot) {
     let update = {
-        'line.color': block_colors[block_color_counter],
+        'line.color': block_colors[block_color_counter % block_colors.length],
         'hovertemplate': '<b>Block ' + (block_color_counter + 1) + '</b><extra></extra>'
     };
     Plotly.restyle(plot, update, trace_number);
@@ -2852,7 +2923,6 @@ function add_block_with_selected_boxes() {
     offset_boxes_inside_block(block_name, start_time);
 
     block_color_counter += 1;
-    if (block_color_counter >= block_colors.length) block_color_counter = 0;
     return true;
 }
 
@@ -2893,13 +2963,13 @@ function add_dummy_block_boxes(starting_point, ending_point) {
         let data = {};
         data["y"] = y_data;
         data["x"] = x_data;
-        data["line"] = {"color" : block_colors[block_color_counter]};
+        data["line"] = {"color" : block_colors[block_color_counter % block_colors.length]};
         data["hovertemplate"] = '<b>Block ' + (block_color_counter + 1) + '</b><extra></extra>';
         data["mode"] = "lines";
         Plotly.addTraces(target, data);
 
         var shape = JSON.parse(JSON.stringify(shape_template));
-        let block_color = block_colors[block_color_counter];
+        let block_color = block_colors[block_color_counter % block_colors.length];
         shape["x0"] = starting_point;
         shape["x1"] = ending_point;
         if (target.id == "rf_chart" || target.id == "adc_chart") shape["y1"] = default_shape_height;
@@ -3354,6 +3424,21 @@ function load_loops_configuration() {
     reload_loops_count();
 }
 
+function generate_child_block_numbers() {
+    let children = {};
+    $("#block-select option").each(function() {
+        let parent_block = $(this).val();
+        let numbers = [];
+        for (var key in plot_to_box_objects_template) {
+            plot_to_box_objects[parent_block][key].forEach(function (boxObj) {
+                if (boxObj.block !== null && !numbers.includes(boxObj.block)) numbers.push(boxObj.block);
+            });
+        }
+        if (numbers.length) children[parent_block] = numbers;
+    });
+    return children;
+}
+
 function generate_blocks_nesting_structure() {
     // Making a graph of block structure.
     let structure = {};
@@ -3438,7 +3523,7 @@ function add_new_event(event_data) {
 
 function update_event(event_data) {
     for (let key in event_data) {
-        if (event_data[key] == "") continue;
+        if (event_data[key] === "" || event_data[key] == null) continue;
         // adding it in the both dataset and string attributes for utility.
         selected_event_btn.data(key, event_data[key]);
         selected_event_btn.attr("data-"+key, event_data[key]);
@@ -3448,7 +3533,7 @@ function update_event(event_data) {
 function create_data_attributes_string(event_data) {
     let data_attributes_str = ``;
     for (let key in event_data) {
-        if (event_data[key] == "") continue;
+        if (event_data[key] === "" || event_data[key] == null) continue;
         data_attributes_str += "data-" + key + "=" + event_data[key] + " ";
     }
     return data_attributes_str;
@@ -3985,6 +4070,54 @@ function download_file(file) {
     window.URL.revokeObjectURL(url);
 }
 
+// Name and type of the file to save. Returns null if the user cancels.
+async function choose_save_target() {
+    // one save-as window with a file type selection (Chrome, Edge)
+    if (window.showSaveFilePicker) {
+        try {
+            let handle = await window.showSaveFilePicker({
+                suggestedName: 'output_sdl_file.mtrk',
+                excludeAcceptAllOption: true,
+                types: [
+                    { description: 'mtrk sequence', accept: { 'application/json': ['.mtrk'] } },
+                    { description: 'Pulseq sequence', accept: { 'text/plain': ['.seq'] } }
+                ]
+            });
+            return { handle: handle, name: handle.name };
+        } catch (error) {
+            if (error.name == "AbortError") return null;
+            console.log(error);
+        }
+    }
+    // other browsers cannot offer file types when saving, so ask first
+    let answer = await Swal.fire({
+        title: "Save as",
+        input: "select",
+        inputOptions: { mtrk: "mtrk sequence (.mtrk)", seq: "Pulseq sequence (.seq)" },
+        inputValue: "mtrk",
+        showCancelButton: true,
+        confirmButtonText: "Save"
+    });
+    if (!answer.isConfirmed) return null;
+    let name = answer.value == "seq" ? 'output_pulseq.seq' : 'output_sdl_file.mtrk';
+    return { handle: null, name: name };
+}
+
+async function write_save_target(target, content) {
+    try {
+        if (target.handle) {
+            let writable = await target.handle.createWritable();
+            await writable.write(content);
+            await writable.close();
+        } else {
+            download_file(new File([content], target.name));
+        }
+    } catch (error) {
+        console.log(error);
+        fire_alert("Could not save " + target.name + ": " + error.message);
+    }
+}
+
 function evaluate_equation(equation) {
     // To replace set(parameter) with parameter value from settings.
     function set(parameter) {
@@ -3995,6 +4128,10 @@ function evaluate_equation(equation) {
             return 1;
         }
     }
+
+    // Loop counters are 0 in this preview, int() truncates as in the converter
+    function ctr(counter) { return 0; }
+    function int(value) { return Math.trunc(value); }
 
     // To add quotation marks around the parameter names in the equation.
     equation = equation.replace(/set\((\w+)\)/g, "set('$1')");
@@ -4029,6 +4166,8 @@ function get_previous_block(starting_point, selected_block) {
     return blockObj.name;
 }
 
+let save_target = null;   // file chosen with the save button
+
 function prepare_data_to_send(action, update_info=null) {
     let block_to_sdl_objects = {};
     for (let block in plot_to_box_objects) {
@@ -4059,6 +4198,7 @@ function send_data(block_to_box_objects, configurations, block_structure, events
             'block_to_box_objects': block_to_box_objects,
             'configurations': configurations,
             'block_structure': block_structure,
+            'child_blocks': generate_child_block_numbers(),
             'block_to_loops': block_to_loops,
             'block_number_to_block_object': block_number_to_block_object,
             'events': events,
@@ -4067,18 +4207,20 @@ function send_data(block_to_box_objects, configurations, block_structure, events
         success: function(response) {
             if (action == "process") {
                 console.log(response);
-                let response_blob = new Blob([response], { type: 'application/json' });
-                let response_file = new File([response_blob], 'output_sdl_file.mtrk');
-                download_file(response_file);
+                let target = save_target;
+                let save_seq = target.name.toLowerCase().endsWith('.seq');
+                if (!save_seq) write_save_target(target, response);
 
                 $.ajax({
                     url: '/convert',
                     type: 'GET',
                     contentType: 'text/plain',
-                    success: function(convert_response) {
-                        let converted_response_blob = new Blob([convert_response], { type: 'application/json' });
-                        let converted_response_file = new File([converted_response_blob], 'output_pulseq.seq');
-                        download_file(converted_response_file);
+                    success: function(convert_response, status, xhr) {
+                        let violations = JSON.parse(xhr.getResponseHeader("X-System-Violations") || "[]");
+                        if (violations.length > 0) {
+                            fire_alert("System limits violated: " + violations.join("; "));
+                        }
+                        if (save_seq) write_save_target(target, convert_response);
                     },
                     error: function(convert_error) {
                         let convert_error_response = convert_error.responseJSON;
@@ -4119,9 +4261,9 @@ function send_data(block_to_box_objects, configurations, block_structure, events
                             load_block_data(main_block_str);
                             scale_boxes_amplitude();
                             reflect_loops_from_sdl();
-                            block_color_counter = Object.keys(visited_blocks).length;
+                            finish_sdl_load();
                         } catch (e) {
-                            fire_alert("Could not load updated SDL file");
+                            fire_alert("Could not load updated SDL file. " + e.message);
                             console.log(e);
                             undo_data();
                             redo_stack = [];
@@ -4185,6 +4327,7 @@ class Box {
     start_time = 0;
     use_equation_time = false;
     use_equation_freqoffset = false;
+    freq_offset = 0;
     anchor_time = 0;
     anchor_mode = "start";
     amplitude = null;
@@ -4293,6 +4436,8 @@ var max_time = null;
 var offset_time = 0;
 var visited_blocks = {};
 var dummy_blocks = {};
+var block_extents = {};   // times of the parsed blocks, relative to their start
+var loop_id_counter = 0;
 function populate_global_variables_with_sdl_data(data_sdl) {
     objects = data_sdl.objects;
     arrays = data_sdl.arrays;
@@ -4302,6 +4447,9 @@ function populate_global_variables_with_sdl_data(data_sdl) {
     settings = data_sdl.settings;
     info = data_sdl.infos;
     info["resolution"] = info["pelines"];
+    loaded_file_info = JSON.parse(JSON.stringify({ "infos": data_sdl.infos }));
+    offset_time = 0;
+    loop_id_counter = 0;
 
     let variables = {};
     for (let key in settings) {
@@ -4311,15 +4459,18 @@ function populate_global_variables_with_sdl_data(data_sdl) {
         }
     }
     settings["variables"] = variables;
+    settings["readout"] = settings["readout_os"];
 
     let config_data = {
         "file": file,
         "settings": settings,
-        "info": info
+        "info": info,
+        "system": data_sdl.system
     }
     load_configurations(config_data);
     visited_blocks = {};
     dummy_blocks = {};
+    block_extents = {};
     for (let array_name in arrays) {
         let array_data = arrays[array_name].data;
         if (array_name.includes("rf") && arrays[array_name].type == "complex_float") {
@@ -4340,13 +4491,27 @@ function populate_global_variables_with_sdl_data(data_sdl) {
         }
     }
     for (let block_name in instructions) {
+        if (block_name in visited_blocks) continue;
         dfs_visit_block(block_name, instructions, visited_blocks, null, Number.MAX_SAFE_INTEGER, 0);
         visited_blocks[block_name] = true;
     }
 }
 
 function dfs_visit_block(block_name, instructions, visited_blocks, prev_block, min_time, max_time) {
-    if (block_name in visited_blocks) return;
+    if (block_name in visited_blocks) {
+        // a block which runs again is not parsed again, it is only placed again
+        let extent = block_extents[block_name];
+        if (!extent) throw new Error(`Block "${block_name}" runs itself.`);
+        let start = offset_time + extent.min;
+        let end = offset_time + extent.max;
+        offset_time = end;
+        register_block(block_name, prev_block, start, end, extent.duration_equation, extent.mark);
+        return [start, end];
+    }
+    if (!(block_name in instructions)) {
+        throw new Error(`Block "${block_name}" is not defined in instructions.`);
+    }
+    let entry_time = offset_time;
     if (block_name != main_block_str) add_block_option(block_name);
     plot_to_box_objects[block_name] = JSON.parse(JSON.stringify(plot_to_box_objects_template));
 
@@ -4366,59 +4531,76 @@ function dfs_visit_block(block_name, instructions, visited_blocks, prev_block, m
     visited_blocks[block_name] = true;
     let block_data = instructions[block_name];
     let steps = block_data.steps;
+    let block_data_file = steps.slice();   // as in the file, before unfolding loops
     let range = "1";
     let block_duration_equation = null;
     let inner_block_time = null;
     let mark_time = null;
     for (let i=0; i < steps.length; i++) {
         let step = steps[i];
+        try {
+            if (typeof step.time === 'object' && step.time.type === "equation") {
+                let equation_name = step.time.equation;
+                if (!(equation_name in equations)) {
+                    throw new Error("Equation " + equation_name + " not found in equations.");
+                }
+                let equation = equations[equation_name].equation;
+                let equation_result = evaluate_equation(equation);
+                if (equation_result === null) {
+                    throw new Error("Error evaluating equation: " + equation);
+                }
+                step.time = equation_result;
+                step.equation_time_info = {
+                    name: equation_name,
+                    expression: equation
+                };
+            }
 
-        if (typeof step.time === 'object' && step.time.type === "equation") {
-            let equation_name = step.time.equation;
-            if (!(equation_name in equations)) {
-                fire_alert("Equation " + equation_name + " not found in equations.");
-                return;
+            if (["rf", "grad", "adc", "sync"].includes(step.action)) {
+                check_step_references(step);
             }
-            let equation = equations[equation_name].equation;
-            let equation_result = evaluate_equation(equation);
-            if (equation_result === null) {
-                fire_alert("Error evaluating equation: " + equation);
-                return;
-            }
-            step.time = equation_result;
-            step.equation_time_info = {
-                name: equation_name,
-                expression: equation
-            };
-        }
 
-        if (step.action == "run_block") {
-            inner_block_time = null;
-            inner_block_time = dfs_visit_block(step.block, instructions, visited_blocks, block_name, Number.MAX_SAFE_INTEGER, 0);
-            min_time = Math.min(min_time, inner_block_time[0]);
-            max_time = Math.max(max_time, inner_block_time[1]);
-            if (!(step.block in block_to_loops)) block_to_loops[step.block] = 1;
-        } else if (step.action == "loop") {
-            range = step.range;
-            steps.splice(i + 1, 0, ...step.steps);
-            // TODO: verify if the loop count will always be valid like this.
-            if ("block" in step.steps[0]) {
-                repeating_block_name = step.steps[0].block;
-                block_to_loops[repeating_block_name] = range;
+            if (step.action == "run_block") {
+                inner_block_time = null;
+                inner_block_time = dfs_visit_block(step.block, instructions, visited_blocks, block_name, Number.MAX_SAFE_INTEGER, 0);
+                min_time = Math.min(min_time, inner_block_time[0]);
+                max_time = Math.max(max_time, inner_block_time[1]);
+                let placed_block = block_number_to_block_object[block_color_counter - 1];
+                placed_block.loops = step.loops || [];
+                if (!(step.block in block_to_loops)) block_to_loops[step.block] = 1;
+            } else if (step.action == "loop") {
+                range = step.range;
+                let loop = { "id": ++loop_id_counter, "counter": step.counter, "range": step.range };
+                for (let inner_step of step.steps) {
+                    inner_step.loops = (step.loops || []).concat([loop]);
+                    if (inner_step.action == "run_block") {
+                        block_to_loops[inner_step.block] = step.range;
+                    } else if (inner_step.action != "loop") {
+                        fire_alert(`Block "${block_name}": a loop around "${inner_step.action}" steps ` +
+                                   "cannot be shown in the designer and will not be saved.");
+                    }
+                }
+                steps.splice(i + 1, 0, ...step.steps);
+            } else if (step.action == "rf" || step.action == "grad" || step.action == "adc") {
+                min_time = Math.min(min_time, offset_time + parseFloat(step.time/1000));
+                let object_name = step.object;
+                let step_duration = parseFloat(objects[object_name].duration/1000);
+                max_time = Math.max(max_time, offset_time + parseFloat(step.time/1000+step_duration));
+                add_step(step, block_name, block_data_temp);
+            } else if (step.action == "init" || step.action == "sync" || step.action == "calc") {
+                add_event_from_sdl_data(step, block_name);
+            } else if (step.action == "mark") {
+                mark_time = parseFloat(step.time/1000);
+                if ("equation_time_info" in step) {
+                    block_duration_equation = step.equation_time_info;
+                }
             }
-        } else if (step.action == "rf" || step.action == "grad" || step.action == "adc") {
-            min_time = Math.min(min_time, offset_time + parseFloat(step.time/1000));
-            let object_name = step.object;
-            let step_duration = parseFloat(objects[object_name].duration/1000);
-            max_time = Math.max(max_time, offset_time + parseFloat(step.time/1000+step_duration));
-            add_step(step, block_name, block_data_temp);
-        } else if (step.action == "init" || step.action == "sync" || step.action == "calc") {
-            add_event_from_sdl_data(step, block_name);
-        } else if (step.action == "mark") {
-            mark_time = parseFloat(step.time/1000);
-            if ("equation_time_info" in step) {
-                block_duration_equation = step.equation_time_info;
+        } catch (e) {
+            if (!e.located) {   // keep the innermost block of nested blocks
+                e.message = `Block "${block_name}", step ${step_number(block_data_file, step)} (${step.action}): ${e.message}`;
+                e.located = true;
             }
+            throw e;
         }
     }
 
@@ -4427,6 +4609,7 @@ function dfs_visit_block(block_name, instructions, visited_blocks, prev_block, m
         max_time = Math.max(max_time, inner_block_time[1]);
     }
     blocks[block_name] = block_data_temp;
+    let saved_mark = mark_time;
     if (mark_time != null) {
         max_time = offset_time + mark_time;
         mark_time = null;
@@ -4440,12 +4623,26 @@ function dfs_visit_block(block_name, instructions, visited_blocks, prev_block, m
     offset_time = max_time;
     block_to_duration[block_name] = max_time - min_time;
     block_data_temp = {};
+    block_extents[block_name] = {
+        min: min_time - entry_time,
+        max: max_time - entry_time,
+        duration_equation: block_duration_equation,
+        mark: saved_mark
+    };
+    register_block(block_name, prev_block, min_time, max_time, block_duration_equation, saved_mark);
+
+    return [min_time, max_time];
+}
+
+// Each place where a block runs gets its own block object and box in the parent.
+function register_block(block_name, prev_block, min_time, max_time, duration_equation, mark) {
     blockObj = new Block(block_name, min_time);
+    blockObj.loaded_mark = mark;   // in ms, null without mark
     blockObj.message = instructions[block_name].print_message;
     blockObj.print_counter = instructions[block_name].print_counter == "on" ? true : false;
-    if (block_duration_equation != null) {
+    if (duration_equation != null) {
         blockObj.use_duration_equation = true;
-        blockObj.duration_equation_info = block_duration_equation;
+        blockObj.duration_equation_info = duration_equation;
     }
     block_number_to_block_object[block_color_counter] = blockObj;
 
@@ -4457,8 +4654,26 @@ function dfs_visit_block(block_name, instructions, visited_blocks, prev_block, m
         else dummy_blocks[prev_block] = [[block_color_counter, block_name, min_time, max_time]];
     }
     block_color_counter += 1;
+}
 
-    return [min_time, max_time];
+// Position of a step as written in the file, e.g. "3" or "2.1" inside a loop.
+function step_number(steps, step, prefix="") {
+    for (let i=0; i < steps.length; i++) {
+        if (steps[i] === step) return prefix + (i + 1);
+        if (steps[i].action == "loop") {
+            let inner = step_number(steps[i].steps, step, prefix + (i + 1) + ".");
+            if (inner) return inner;
+        }
+    }
+    return null;
+}
+
+function check_step_references(step) {
+    let object = objects[step.object];
+    if (!object) throw new Error(`Object "${step.object}" is not defined in objects.`);
+    if ((object.type == "rf" || object.type == "grad") && !arrays[object.array]) {
+        throw new Error(`Array "${object.array}" of object "${step.object}" is not defined in arrays.`);
+    }
 }
 
 function add_block_option(block_text) {
@@ -4480,7 +4695,8 @@ function add_step(step, block_name, block_data_temp) {
     }
     let plot_id = axis_name_to_axis_id[axis];
     let plot = document.getElementById(plot_id);
-    add_box_to_plot_ui(plot, array.data, parseFloat(step.time)/1000, object.type);
+    add_box_to_plot_ui(plot, array.data, parseFloat(step.time)/1000, object.type,
+                       parseFloat(object.duration)/1000);
     let box = new Box(object.type, parseFloat(step.time)/1000, axis, [object.array, array.data]);
     box.name = object_name;
     let flip_multiplier = 1;
@@ -4503,6 +4719,17 @@ function add_step(step, block_name, block_data_temp) {
         box.thickness = object.thickness;
         box.flip_angle = object.flipangle;
         box.purpose = object.purpose;
+        // the frequency offset of a file is a number or refers to an equation
+        if (object.freq_offset && typeof object.freq_offset === "object") {
+            let equation_name = object.freq_offset.equation;
+            box.use_equation_freqoffset = true;
+            box.equation_freqoffset_info = {
+                "name": equation_name,
+                "expression": equations[equation_name].equation
+            };
+        } else {
+            box.freq_offset = object.freq_offset || 0;
+        }
         box.rf_added_phase_type = step.added_phase.type;
         box.rf_added_phase_float = step.added_phase.float;
         let phase_array_name = object.array + "_phase";
@@ -4562,17 +4789,15 @@ function add_step(step, block_name, block_data_temp) {
 }
 
 // Replicating the functionality of drop.
-function add_box_to_plot_ui(plot, array, starting_point, box_type) {
+function add_box_to_plot_ui(plot, array, starting_point, box_type, rf_duration) {
     if (box_type == "adc") {
         array = array_name_to_array[axis_id_to_default_array[plot.id]];
     }
-    let multiplier = 1;
-    if (plot.id == "rf_chart") {
-        multiplier = 2;
-    }
+    let sample_step = 1 / step_size;
+    if (plot.id == "rf_chart") sample_step = rf_sample_step(array.length, rf_duration);
     let x_data = []
     for (let i=0; i<array.length; i+=1) {
-        x_data.push(starting_point + multiplier*(i/step_size));
+        x_data.push(starting_point + i*sample_step);
     }
     let data = {};
     data["y"] = array;
@@ -4584,7 +4809,7 @@ function add_box_to_plot_ui(plot, array, starting_point, box_type) {
     // Update the trace by adding a box around it.
     var shape = JSON.parse(JSON.stringify(shape_template));
     shape["x0"] = starting_point;
-    shape["x1"] = starting_point + multiplier*(array.length/step_size);
+    shape["x1"] = starting_point + array.length*sample_step;
     if (plot.id == "rf_chart" || plot.id == "adc_chart") shape["y1"] = default_shape_height;
     else { shape["y1"] = shape_height; }
     let added_shapes=[];
@@ -4638,15 +4863,14 @@ function add_event_from_sdl_data(step, block_name) {
     event_data["event-type"] = event_action;
 
     if (event_action == "calc") {
-        // TODO: use the info from the step to populate the event_data for calc event.
-        event_data["input-calc-action-type"] = $("#inputCalcActionType").val();
-        event_data["input-calc-float"] = $("#inputCalcFloat").val();
-        event_data["input-calc-increment"] = $("#inputCalcIncrement").val();
+        event_data["input-calc-action-type"] = step.type;
+        event_data["input-calc-float"] = step.float;
+        event_data["input-calc-increment"] = step.increment;
     } else if (event_action == "init") {
         event_data["input-init-action-gradients"] = step.gradients;
     } else if (event_action == "sync") {
         let object = objects[step.object];
-        let time = (step.time == 0) ? "0" : toString(step.time);
+        let time = (step.time == 0) ? "0" : String(step.time);
         event_data["input-sync-time"] = time;
         event_data["input-sync-object"] = step.object;
         event_data["input-sync-duration"] = object.duration;
@@ -4656,6 +4880,16 @@ function add_event_from_sdl_data(step, block_name) {
     add_new_event(event_data);
     let events_col_inner_html = $("#events-col")[0].innerHTML;
     block_to_events_html[block_name] = events_col_inner_html;
+}
+
+function finish_sdl_load() {
+    let numbers = Object.keys(block_number_to_block_object).map(Number);
+    block_color_counter = numbers.length ? Math.max(...numbers) + 1 : 0;
+    for (let number of numbers) {
+        let block = block_number_to_block_object[number];
+        block.loaded_repeats = block_to_loops[block.name];
+        block.loaded_duration = block_to_duration[block.name];
+    }
 }
 
 function reflect_loops_from_sdl() {

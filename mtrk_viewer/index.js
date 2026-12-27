@@ -51,20 +51,6 @@ function dfs_visit_block(block_name, visited_blocks, steps_to_plot, data) {
 }
 
 function plot_sequence(data) {
-    var rf_pulse_data = [];
-    if ("rfpulse" in data["arrays"])  rf_pulse_data = data["arrays"]["rfpulse"]["data"];
-    else rf_pulse_data = data["arrays"]["rf_pulse"]["data"];
-
-    const rf_odd_data = [];
-    const rf_even_data = [];
-    for (let i=0; i < rf_pulse_data.length; i++) {
-        if (i % 2 == 0) {
-            rf_even_data.push(rf_pulse_data[i]);
-        } else {
-            rf_odd_data.push(rf_pulse_data[i]);
-        }
-    }
-
     // Storing the steps that need to be plotted
     var visited_blocks = {};
     var steps_to_plot = {};
@@ -128,17 +114,20 @@ function plot_sequence(data) {
             }
         }
         else if (item["action"] == "rf") {
-            let object_name = item["object"];
-            let flip_angle = parseFloat(data["objects"][object_name]["flipangle"]);
-            let start = item["time"]/step_size;
             let object = item["object"];
-            for (let i=0; i<rf_even_data.length; i++) {
-                rf_data.push(rf_even_data[i] * flip_angle);
+            let rf_object = data["objects"][object];
+            let flip_angle = parseFloat(rf_object["flipangle"]);
+            // magnitude and phase of each sample follow each other
+            let samples = data["arrays"][rf_object["array"]]["data"];
+            let count = samples.length / 2;
+            let dwell = rf_object["duration"] / count / step_size;
+            let start = item["time"]/step_size;
+            for (let i=0; i<count; i++) {
+                rf_data.push(samples[2*i] * flip_angle);
                 rf_text.push(object);
-                rf_data_x.push(start + running_time);
-                start += 2;
+                rf_data_x.push(start + running_time + i*dwell);
             }
-            rep_max =  Math.max(rep_max, start - 2);
+            rep_max = Math.max(rep_max, start + rf_object["duration"]/step_size);
         } else if(item["axis"] == "slice" || item["axis"] == "phase" || item["axis"] == "read") {
             let start = item["time"]/step_size;
             let object = item["object"];

@@ -131,7 +131,7 @@ def trap_grad(area, gmax, dgdt, dt, *args):
     return np.expand_dims(trap, axis=0), ramppts
 
 
-def spiral_varden(fov, res, gts, gslew, gamp, densamp, dentrans, nl, rewinder=False):
+def spiral_varden(fov, res, gts, system, densamp, dentrans, nl, rewinder=False):
     r"""Variable density spiral designer. Produces trajectory, gradients,
     and slew rate. Gradient units returned are in g/cm, g/cm/s
 
@@ -139,8 +139,7 @@ def spiral_varden(fov, res, gts, gslew, gamp, densamp, dentrans, nl, rewinder=Fa
         fov (float): imaging field of view (cm).
         res (float): imaging isotropic resolution (cm).
         gts (float): gradient sample time in sec.
-        gslew (float): max slew rate in g/cm/s.
-        gamp (float): max gradient amplitude in g/cm.
+        system (System): hardware limits, gmax_mTm and slew_mTm_ms.
         densamp (float):  duration of full density sampling (# of samples).
         dentrans (float): duration of transition from higher to lower
             (should be >= densamp/2).
@@ -160,6 +159,8 @@ def spiral_varden(fov, res, gts, gslew, gamp, densamp, dentrans, nl, rewinder=Fa
         Code and algorithm based on spiralgradlx6 from
         Doug Noll, U. of Michigan BME
     """
+    gamp = system.gmax_mTm / 10       # g/cm
+    gslew = system.slew_mTm_ms * 100  # g/cm/s
     gslew /= 100 # following actually assume that gslew is in T/m/s (or G/cm/cs)
     fsgcm = gamp  # fullscale g/cm
     risetime = gamp / gslew * 10000  # us
@@ -350,16 +351,68 @@ def spiral_varden(fov, res, gts, gslew, gamp, densamp, dentrans, nl, rewinder=Fa
 
     return g, k, t, s, dens
 
-def cartesian(fov, n, dt, gamp, gslew, infos, dirx=-1, diry=1, dirz=1):
+def parse_cartesian_geometry(fov, resolution, infos):
+    r"""Expands the fov and resolution inputs of the cartesian readout.
+
+    Both inputs are ordered (read, phase, slice) and accept:
+        - a single number: square in-plane. For backward compatibility the
+          acquisition is 3D if infos.is3D is set, with the partitions defined
+          by infos.slices and infos.dz.
+        - two numbers: 2D acquisition, possibly non-square.
+        - three numbers: 3D acquisition.
+    All matrix sizes have to be even.
+    A single fov or resolution can be combined with two numbers for the other.
+
+    Args:
+        fov (float or sequence): imaging field of view in mm.
+        resolution (int or sequence): matrix size.
+        infos (Info): structure with sequence information
+
+    Returns:
+        tuple: (fov, resolution, is3D), where fov and resolution are lists with
+        two (2D) or three (3D) elements.
+    """
+    fovs = np.atleast_1d(fov).tolist()
+    matrix = np.atleast_1d(resolution).tolist()
+    sizes = (len(fovs), len(matrix))
+    if not all(size in (1, 2, 3) for size in sizes):
+        raise ValueError("fov and resolution take one, two or three numbers")
+
+    if sizes == (1, 1):
+        fovs, matrix = fovs * 2, matrix * 2
+        if infos.is3D:
+            fovs.append(infos.slices * infos.dz)
+            matrix.append(infos.slices)
+    else:
+        if 3 in sizes and sizes != (3, 3):
+            raise ValueError("3D requires three numbers for both fov and resolution")
+        fovs = fovs * 2 if len(fovs) == 1 else fovs
+        matrix = matrix * 2 if len(matrix) == 1 else matrix
+        if (len(matrix) == 3) != infos.is3D:
+            raise ValueError("number of fov/resolution values does not match infos.is3D")
+        # the loop ranges come from infos, so these have to agree
+        if matrix[1] != infos.pelines:
+            raise ValueError("phase resolution does not match infos.pelines")
+        if infos.is3D and matrix[2] != infos.slices:
+            raise ValueError("partition resolution does not match infos.slices")
+
+    if any(value <= 0 for value in fovs):
+        raise ValueError("fov values have to be positive")
+    if any(value < 2 or value % 2 != 0 for value in matrix):
+        raise ValueError(f"resolution values have to be even numbers, got {matrix}")
+
+    return fovs, [int(value) for value in matrix], len(matrix) == 3
+
+def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
     r"""Basic cartesian single-line readout designer.
 
     Args:
-        fov (float): imaging field of view in mm.
-        n (int): # of pixels (square). resolution??
-        etl (int): echo train length.
+        fov (float or sequence): imaging field of view in mm, ordered
+            (read, phase, slice). See parse_cartesian_geometry.
+        resolution (int or sequence): matrix size, ordered (read, phase, slice).
         dt (float): sample time in s.
-        gamp (float): max gradient amplitude in mT/m.
-        gslew (float): max slew rate in mT/m/ms.
+        system (System): hardware limits; gmax_mTm, slew_mTm_ms and
+            adc_dead_time_us are used.
         infos (Info): structure with sequence information
         dirx (int): x direction, -1 left to right, 1 right to left
         diry (int): y direction, -1 posterior-anterior, 1 anterior-posterior
@@ -377,7 +430,10 @@ def cartesian(fov, n, dt, gamp, gslew, infos, dirx=-1, diry=1, dirz=1):
     References:
         Adapted fron EPI version. 
     """
-    is3D = infos.is3D
+    fovs, matrix, is3D = parse_cartesian_geometry(fov, resolution, infos)
+    fovx, fovy = fovs[0], fovs[1]
+    nx, ny = matrix[0], matrix[1]
+    gamp, gslew = system.gmax_mTm, system.slew_mTm_ms
     
     s = gslew * dt * 1000
     scaley = 20 # original value 20
@@ -385,25 +441,32 @@ def cartesian(fov, n, dt, gamp, gslew, infos, dirx=-1, diry=1, dirz=1):
 
     # make the various gradient waveforms
     gamma = 42.577e6  # Hz/T
-    g = (1 / (dt)) / (gamma * fov * 1e-3 ) * 1e3 # mT/m
+    g = (1 / (dt)) / (gamma * fovx * 1e-3 ) * 1e3 # mT/m
     if g > gamp:
         g = gamp
         print("max g reduced to {}".format(g))
 
     # readout trapezoid
-    adc = np.ones((1, n))
-    gxro = g * np.ones((1, n))  # plateau of readout trapezoid
+    adc = np.ones((1, nx))
+    gxro = g * np.ones((1, nx))  # plateau of readout trapezoid
     areapd = np.sum(gxro) * dt
 
     ramp = np.expand_dims(np.linspace(0, g, int(np.ceil(g / s))+1), axis=0)
-    gxro = dirx * np.concatenate((ramp, gxro, np.fliplr(ramp)),axis=1)
+    # the ADC starts one sample after the ramp up; the plateau is extended if the
+    # ADC dead time needs more room before or after the ADC
+    dead_pts = int(np.ceil(system.adc_dead_time_us * 1e-6 / dt - 1e-6))
+    pre_pts = max(0, dead_pts - (ramp.size + 1))
+    post_pts = max(0, dead_pts - (ramp.size - 1))
+    gxro = dirx * np.concatenate((ramp, np.full((1, pre_pts), g), gxro,
+                                  np.full((1, post_pts), g), np.fliplr(ramp)),
+                                 axis=1)
 
-    # x prewinder. make sure res_kpre is even. Handle even N by changing prew.
-    if n % 2 == 0:
-        area = (np.sum(gxro) - dirx * g) * dt
-    else:
-        area = np.sum(gxro) * dt
-    gxprew = trap_grad(area / 2, gamp, gslew * 1000, dt)[0]
+    # x prewinder: cancels the readout moment played up to the ADC center, so that
+    # the echo forms there.
+    adc_start_pts = ramp.size + 1 + pre_pts
+    plateau_pts_to_center = adc_start_pts + nx // 2 - ramp.size
+    area = (np.sum(ramp) + g * plateau_pts_to_center) * dt
+    gxprew = trap_grad(area, gamp, gslew * 1000, dt)[0]
 
     gxprew = -1 * dirx * np.concatenate(
         (np.zeros((1, (gxprew.size + ramp.size) % 2)), gxprew), axis=1
@@ -414,7 +477,8 @@ def cartesian(fov, n, dt, gamp, gslew, infos, dirx=-1, diry=1, dirz=1):
 
     # phase-encode trapezoids before/after gx
     # handle even N by changing prewinder
-    areayprew = 1/2 * (n-1) / (gamma * fov * 1e-3 ) *1e3 # in mT/m*s
+    # k-space lines run from -ny/2 to ny/2-1 in steps of 1/fovy (so is kz)
+    areayprew = 1/2 * ny / (gamma * fovy * 1e-3 ) *1e3 # in mT/m*s
 
     gyprew = diry * trap_grad(areayprew, gamp, gslew  * 1000, dt)[0]
     gyprew = np.concatenate((np.zeros((1, gyprew.size % 2)), gyprew), axis=1)
@@ -426,8 +490,8 @@ def cartesian(fov, n, dt, gamp, gslew, infos, dirx=-1, diry=1, dirz=1):
     ##for 3D
     if is3D:
         # slice direction 3D encode trapezoids
-        fovz = infos.slices * infos.dz
-        areazprew = 1/2 * (infos.slices-1) / (gamma * fovz * 1e-3 ) *1e3 # in mT/m*s
+        fovz, nz = fovs[2], matrix[2]
+        areazprew = 1/2 * nz / (gamma * fovz * 1e-3 ) *1e3 # in mT/m*s
         gzprew = dirz * trap_grad(areazprew, gamp, gslew  * 1000, dt)[0]
         gzprew = dirz * np.concatenate((np.zeros((1, gzprew.size % 2)), gzprew), axis=1)
         
@@ -438,7 +502,7 @@ def cartesian(fov, n, dt, gamp, gslew, infos, dirx=-1, diry=1, dirz=1):
 
     ## Prepare dynamic phase encoding
     gyprew_max_ampl = max(abs(gyprew[0]))
-    step = gyprew_max_ampl / n
+    step = gyprew_max_ampl / ny # half the amplitude step between lines
 
     gyprew_equation = str(diry) + "*(" + str(gyprew_max_ampl) + "-" + str(2*step) +"*counterPE)"
     gyrep_equation = "-1*" + str(diry) + "*(" + str(gyprew_max_ampl) + "-" + str(2*step) +"*counterPE)"
@@ -447,7 +511,7 @@ def cartesian(fov, n, dt, gamp, gslew, infos, dirx=-1, diry=1, dirz=1):
     if is3D:
         # Prepare dynamic partition encoding
         gzprew_max_ampl = max(abs(gzprew[0]))
-        stepz = gzprew_max_ampl / infos.slices # for slabs
+        stepz = gzprew_max_ampl / nz # half the amplitude step between partitions
         gzprew_equation = str(dirz) + "*(" + str(gzprew_max_ampl) + "-" + str(2*stepz) +"*counter3D)"
         gzrep_equation = "-1*" + str(dirz) + "*(" + str(gzprew_max_ampl) + "-" + str(2*stepz) +"*counter3D)"
     
@@ -455,8 +519,14 @@ def cartesian(fov, n, dt, gamp, gslew, infos, dirx=-1, diry=1, dirz=1):
     gxprew_startTime = 0
     gyprew_startTime = 0
     gzprew_startTime = 0 ##for 3D
-    gxro_startTime = max(gxprew.size, gyprew.size) * 10e-5
-    adc1_startTime = gxro_startTime + (ramp.size + 1) * 10e-5 # 
+    # readout starts after, and the block ends with, the longest encoding gradient
+    prew_size = max(gxprew.size, gyprew.size)
+    rep_size = gyrep.size
+    if is3D:
+        prew_size = max(prew_size, gzprew.size)
+        rep_size = max(rep_size, gzrep.size)
+    gxro_startTime = prew_size * 10e-5
+    adc1_startTime = gxro_startTime + adc_start_pts * 10e-5 # 
     # gxrep_startTime = gxro_startTime + ( gxro.size * 10e-5 ) 
     gyrep_startTime = gxro_startTime + ( gxro.size * 10e-5 ) 
 
@@ -506,11 +576,11 @@ def cartesian(fov, n, dt, gamp, gslew, infos, dirx=-1, diry=1, dirz=1):
     blocks = [block1]
 
     time_before_center = (adc1_startTime * 1e2 + (adc.size/2) *dt * 1e3)
-    time_after_center = gyrep_startTime * 1e2 + (gyrep.size)*dt * 1e3 - time_before_center
+    time_after_center = gyrep_startTime * 1e2 + rep_size*dt * 1e3 - time_before_center
 
     return blocks, time_before_center, time_after_center
 
-def radial(fov, n_spokes, theta, dt, gamp, gslew):
+def radial(fov, n_spokes, theta, dt, system):
     r"""Basic radial single-line readout designer.
 
     Args:
@@ -518,8 +588,7 @@ def radial(fov, n_spokes, theta, dt, gamp, gslew):
         n (int): # of pixels (square). resolution??
         etl (int): echo train length.
         dt (float): sample time in s.
-        gamp (float): max gradient amplitude in mT/m.
-        gslew (float): max slew rate in mT/m/ms.
+        system (System): hardware limits, gmax_mTm and slew_mTm_ms.
         offset (int): used for multi-shot EPI goes from 0 to #shots-1
         dirx (int): x direction of EPI -1 left to right, 1 right to left
         diry (int): y direction of EPI -1 bottom-top, 1 top-bottom
@@ -536,6 +605,7 @@ def radial(fov, n_spokes, theta, dt, gamp, gslew):
     References:
         Adapted fron EPI version. 
     """
+    gamp, gslew = system.gmax_mTm, system.slew_mTm_ms
     s = gslew * dt * 1000
     scaley = 20 # original value 20
 
@@ -641,7 +711,7 @@ def radial(fov, n_spokes, theta, dt, gamp, gslew):
 
     return blocks, time_before_center
 
-def spiral_arch(fov, resolution, gts, gslew, gamp):
+def spiral_arch(fov, resolution, gts, system):
     r"""Analytic Archimedean spiral designer. Produces trajectory, gradients,
     and slew rate. Gradient returned has units mT/m.
 
@@ -649,8 +719,7 @@ def spiral_arch(fov, resolution, gts, gslew, gamp):
         fov (float): imaging field of view in m.
         res (float): resolution, in m.
         gts (float): sample time in s.
-        gslew (float): max slew rate in mT/m/ms.
-        gamp (float): max gradient amplitude in mT/m.
+        system (System): hardware limits, gmax_mTm and slew_mTm_ms.
 
     Returns:
         tuple: (g, k, t, s) tuple containing
@@ -670,6 +739,7 @@ def spiral_arch(fov, resolution, gts, gslew, gamp):
     """
 
     print("resolution: ", resolution, "cm")
+    gamp, gslew = system.gmax_mTm, system.slew_mTm_ms
     gslew = gslew * 1e2 ## conversion to G/cm/s
     gambar = 4257 # Hz/Gauss
     gam = gambar * (2*np.pi) 
@@ -844,7 +914,7 @@ def spiral_k(fov, N, f_sampling, R, ninterleaves, alpha, gm, sm, gamma=2.678e8):
     return k
 
 
-def mtrk_epi(fov, n, etl, dt, gamp, gslew, offset=0, dirx=-1, diry=1):
+def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
     r"""Basic EPI single-shot trajectory designer.
 
     Args:
@@ -853,8 +923,7 @@ def mtrk_epi(fov, n, etl, dt, gamp, gslew, offset=0, dirx=-1, diry=1):
             and nl = # leaves (shots). nl default 1.
         etl (int): echo train length.
         dt (float): sample time in s.
-        gamp (float): max gradient amplitude in mT/m.
-        gslew (float): max slew rate in mT/m/ms.
+        system (System): hardware limits, gmax_mTm and slew_mTm_ms.
         offset (int): used for multi-shot EPI goes from 0 to #shots-1
         dirx (int): x direction of EPI -1 left to right, 1 right to left
         diry (int): y direction of EPI -1 bottom-top, 1 top-bottom
@@ -871,6 +940,7 @@ def mtrk_epi(fov, n, etl, dt, gamp, gslew, offset=0, dirx=-1, diry=1):
     References:
         From Antonis Matakos' contrib to Jeff Fessler's IRT.
     """
+    gamp, gslew = system.gmax_mTm, system.slew_mTm_ms
     s = gslew * dt * 1000 
     scaley = 20 # original value 20
 
@@ -1126,7 +1196,7 @@ def mtrk_epi(fov, n, etl, dt, gamp, gslew, offset=0, dirx=-1, diry=1):
     return blocks, time_before_center
 
 
-def rosette(kmax, w1, w2, dt, dur, gamp=None, gslew=None):
+def rosette(kmax, w1, w2, dt, dur, system=None):
     r"""Basic rosette trajectory designer.
 
     Args:
@@ -1135,8 +1205,8 @@ def rosette(kmax, w1, w2, dt, dur, gamp=None, gslew=None):
         w2 (float): center sampling frequency (Hz).
         dt (float): sample time (s).
         dur (float): total duration (s).
-        gamp (float): max gradient amplitude (mT/m).
-        gslew (float): max slew rate (mT/m/ms).
+        system (System): hardware limits, gmax_mTm and slew_mTm_ms; no limits
+            are checked without it.
 
     Returns:
         tuple: (g, k, t, s) tuple containing
@@ -1154,12 +1224,11 @@ def rosette(kmax, w1, w2, dt, dur, gamp=None, gslew=None):
     # check if violates gradient or slew rate constraints
     gam = 267.522 * 1e6 / 1000  # rad/s/mT
     gambar = gam / 2 / np.pi  # Hz/mT
-    if gamp is not None:
-        if (1 / gambar) * kmax * w1 > gamp:
+    if system is not None:
+        if (1 / gambar) * kmax * w1 > system.gmax_mTm:
             print("gmax exceeded, decrease rosette kmax or w1")
             return
-    if gslew is not None:
-        if (1 / gambar) * kmax * (w1**2 + w2**2) / 1000 > gslew:
+        if (1 / gambar) * kmax * (w1**2 + w2**2) / 1000 > system.slew_mTm_ms:
             print("smax exceeded, dcrease rosette kmax, w1, or w2")
             return
     t = np.linspace(0, dur, dur / dt)

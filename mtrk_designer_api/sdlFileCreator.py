@@ -26,6 +26,7 @@ def sdlInitialize(sequence_data):
     sequence_data.file = File()
     sequence_data.infos = Info()
     sequence_data.settings = Settings()
+    sequence_data.system = System()
     sequence_data.instructions = {}
     sequence_data.objects = {}
     sequence_data.arrays = {}
@@ -237,7 +238,7 @@ def completeSequenceInformation(sequence_data, sequenceInfoInformationList):
         sequence_data.infos = Info(
                                description = sequenceInfoInformationList[0], 
                                slices = int(sequenceInfoInformationList[1]), 
-                               fov = int(sequenceInfoInformationList[2]),  
+                               fov = float(sequenceInfoInformationList[2]),  
                                pelines = int(sequenceInfoInformationList[3]), 
                                seqstring = sequenceInfoInformationList[4],
                                reconstruction = sequenceInfoInformationList[5])
@@ -291,8 +292,11 @@ def completeInstructionInformation(sequence_data, instructionInformationList):
                                     stepToModify = stepToModify, 
                                     stepInformationList = \
                                        allStepInformationLists[stepIndex])
-        if instructionInformationList[0] != "main" and len(instructionToModify.steps) != 1:
-            if type(instructionInformationList[3])!=int and type(instructionInformationList[3])!=float:
+        if instructionInformationList[0] != "main":
+            endTime = instructionInformationList[3]
+            if endTime is None:
+                mark_event = None
+            elif type(endTime)!=int and type(endTime)!=float:
                 mark_event = Mark(time = instructionInformationList[3][1])
                 addEquation(sequence_data = sequence_data, 
                             equationName = mark_event.time.equation)
@@ -300,10 +304,11 @@ def completeInstructionInformation(sequence_data, instructionInformationList):
                         mark_event.time.equation].equation = \
                                                   instructionInformationList[3][0]
             else:
-                mark_event = Mark(time = int(instructionInformationList[3]*100)*10)
-            instructionToModify.steps.append(mark_event)
-            submit_event = Submit()
-            instructionToModify.steps.append(submit_event)
+                mark_event = Mark(time = round(endTime*100)*10)
+            if mark_event is not None:
+                instructionToModify.steps.append(mark_event)
+            if mark_event is not None or len(allStepInformationLists) > 0:
+                instructionToModify.steps.append(Submit())
 
 def completeStepInformation(sequence_data, stepToModify, stepInformationList):
     """
@@ -550,6 +555,14 @@ def completeObjectInformation(sequence_data, objectName, objectInformationList):
                                                        objectInformationList[3])
                 initPhaseInfo = objectInformationList[4]
                 freqOffsetInfo = objectInformationList[5]
+                if isinstance(freqOffsetInfo, dict):
+                    equationName = freqOffsetInfo["name"]
+                    addEquation(sequence_data = sequence_data,
+                                equationName = equationName)
+                    sequence_data.equations[equationName].equation = \
+                                                freqOffsetInfo["expression"]
+                    freqOffsetInfo = EquationRef(type = "equation",
+                                                 equation = equationName)
                 thicknessInfo = objectInformationList[6]
                 flipangleInfo = objectInformationList[7]
                 purposeInfo = objectInformationList[8]
@@ -588,7 +601,7 @@ def completeObjectInformation(sequence_data, objectName, objectInformationList):
                 sequence_data.objects[objectName]=AdcReadout( 
                                                     duration = durationInfo, 
                                                     samples = samplesInfo, 
-                                                    dwelltime = int(dwelltimeInfo)*1000) 
+                                                    dwelltime = int(round(float(dwelltimeInfo)*1000))) 
             case "sync":
                 ## objectInformationList = [arrayInfo, durationInfo, eventInfo]
                 eventInfo = objectInformationList[2]

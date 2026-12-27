@@ -24,7 +24,8 @@ Documentation for this module.
 
 def create_sdl_from_ui_inputs(block_to_box_objects, block_structure, 
                               block_to_loops, block_to_duration, 
-                              block_number_to_block_object, configurations):
+                              block_number_to_block_object, configurations,
+                              output_file = 'output.mtrk', child_blocks = None):
     """
     Create an SDL file from web-based UI inputs.
 
@@ -35,6 +36,9 @@ def create_sdl_from_ui_inputs(block_to_box_objects, block_structure,
         block_to_duration (dict): Mapping of block names to their duration.
         block_number_to_block_object (dict): Mapping of block numbers to block objects.
         configurations (dict): Configuration settings.
+        output_file (str): Path of the SDL file to write.
+        child_blocks (dict): Mapping of block names to the numbers of the block
+            objects which run inside them, in the order of block_structure.
 
     Returns:
         None
@@ -50,6 +54,7 @@ def create_sdl_from_ui_inputs(block_to_box_objects, block_structure,
     sequence_data.file = File()
     sequence_data.infos = Info()
     sequence_data.settings = Settings()
+    sequence_data.system = System()
     sequence_data.instructions = {}
     sequence_data.objects = {}
     sequence_data.arrays = {}
@@ -69,10 +74,10 @@ def create_sdl_from_ui_inputs(block_to_box_objects, block_structure,
 
     updateSDLFile(sequence_data, block_to_box_objects, configurations,
                   block_number_to_block_object, block_to_loops, block_structure,
-                  block_to_duration)
+                  block_to_duration, child_blocks)
     
     ### writing of json schema to SDL file with formatting options
-    with open('output.mtrk', 'w') as sdlFileOut:
+    with open(output_file, 'w') as sdlFileOut:
         options = jsbeautifier.default_options()
         options.indent_size = 4
         data_to_print = jsbeautifier.beautify(\
@@ -82,7 +87,7 @@ def create_sdl_from_ui_inputs(block_to_box_objects, block_structure,
 
 def updateSDLFile(sequence_data, boxes, configurations, 
                   block_number_to_block_object, block_to_loops, block_structure,
-                  block_to_duration):
+                  block_to_duration, child_blocks = None):
     """
     Update the SDL file with new information.
 
@@ -118,53 +123,38 @@ def updateSDLFile(sequence_data, boxes, configurations,
         sdlFileOut.write(str(boxes))
         sdlFileOut.write("\n\n") 
     
-    instructionHeader = ["Default message", "off"]
-    instructionEndTime = 0
     for boxKey in keys:
         boxList = boxes[boxKey]
         for box in boxList:
             if box["type"] == "event":
                 box["type"] = box["axis"]
                 box["axis"] = "event"
-            if boxKey == "Main":
-                instructionName = "main"
-                instructionHeader = ["Running main loop", "off"]
-            else:
-                instructionName = boxKey
-                if box["type"] != "Block":
-                    specialTimingFlag = False
-                    for value in block_number_to_block_object:
-                        if block_number_to_block_object[value]["name"] == boxKey:
-                            if block_number_to_block_object[value][\
-                                                               "print_counter"] == True:
-                                printCounter = "on"
-                            else:
-                                printCounter = "off"
-                            instructionHeader = [block_number_to_block_object[value]["message"],
-                                                 printCounter]
-                        if block_number_to_block_object[value]["name"] == boxKey and \
-                            block_number_to_block_object[value]["use_duration_equation"] == True:
-                            equationEndTime = EquationRef()
-                            equationEndTime.equation = block_number_to_block_object[value]["duration_equation_info"]["name"]
-                            equation = block_number_to_block_object[value]["duration_equation_info"]["expression"]
-                            instructionEndTime = [equation, equationEndTime]
-                            specialTimingFlag = True
-                        else:
-                            if specialTimingFlag == False:
-                                instructionEndTime = block_to_duration[boxKey]
+        if boxKey == "Main":
+            instructionName = "main"
+            instructionHeader = ["Running main loop", "off"]
+            instructionEndTime = None
+        else:
+            instructionName = boxKey
+            instructionHeader, instructionEndTime = getBlockHeaderAndEndTime(
+                    boxKey, boxList, block_number_to_block_object,
+                    block_to_duration)
 
-            addInstruction(sequence_data, instructionName)
-            instructionInformationList = getInstructionInformation(
-                                            boxes = boxList,
-                                            instructionName = instructionName,
-                                            instructionHeader = instructionHeader,
-                                            instructionEndTime = instructionEndTime)
-            completeInstructionInformation(
-                            sequence_data = sequence_data, 
-                            instructionInformationList = instructionInformationList)
+        # also for blocks without any box, such as a block which only waits
+        addInstruction(sequence_data, instructionName)
+        instructionInformationList = getInstructionInformation(
+                                        boxes = boxList,
+                                        instructionName = instructionName,
+                                        instructionHeader = instructionHeader,
+                                        instructionEndTime = instructionEndTime)
+        completeInstructionInformation(
+                        sequence_data = sequence_data, 
+                        instructionInformationList = instructionInformationList)
 
-    makeBlockStructure(sequence_data, block_structure, block_to_loops)    
+    makeBlockStructure(sequence_data, block_structure, block_to_loops,
+                       child_blocks or {}, block_number_to_block_object)    
     
+    # hardware limits; the defaults apply to what the UI does not send
+    sequence_data.system = System(**configurations.get("system", {}))
     fileInformationList = getFileInformation(configurations = configurations)
     completeFileInformation(sequence_data = sequence_data, 
                             fileInformationList = fileInformationList)
@@ -177,33 +167,107 @@ def updateSDLFile(sequence_data, boxes, configurations,
     completeSequenceInformation(
                       sequence_data = sequence_data, 
                       sequenceInfoInformationList = sequenceInfoInformationList)
+    loaded = (configurations.get("loaded_info") or {}).get("infos", {})
+    for key in ("dz", "is3D"):
+        if key in loaded:
+            setattr(sequence_data.infos, key, loaded[key])
+    fov = float(configurations["info"]["fov"])
+    sequence_data.infos.fov = int(fov) if fov.is_integer() else fov
+    loadedFov = loaded.get("fov")
+    if isinstance(loadedFov, list) and fov == loadedFov[0]:
+        sequence_data.infos.fov = loadedFov
 
-def makeBlockStructure(sequence_data, block_structure, block_to_loops):
-    counterIndex = 1 
+def getBlockHeaderAndEndTime(blockName, boxList, block_number_to_block_object,
+                             block_to_duration):
+    """
+    Message, print counter and end time of the instruction of a block.
+
+    Returns:
+        tuple: [message, print counter] and the end time, which is None without
+        mark, a number in ms, or [expression, EquationRef].
+    """
+    header = ["Default message", "off"]
+    endTime = None
+    blocks = [value for value in block_number_to_block_object.values()
+              if value["name"] == blockName]
+    for value in blocks:
+        header = [value["message"],
+                  "on" if value["print_counter"] == True else "off"]
+    for value in blocks:
+        if value["use_duration_equation"] == True:
+            info = value["duration_equation_info"]
+            return header, [info["expression"],
+                            EquationRef(equation = info["name"])]
+    duration = block_to_duration.get(blockName, 0)
+    loaded = [value for value in blocks if "loaded_duration" in value]
+    if loaded and abs(float(duration) - 
+                      float(loaded[-1]["loaded_duration"])) < 1e-6:
+        # unchanged block of a loaded file: its mark, or none as in the file
+        endTime = loaded[-1].get("loaded_mark")
+    elif any(box["type"] not in ("Block", "init") for box in boxList):
+        endTime = duration
+    return header, endTime
+
+def makeBlockStructure(sequence_data, block_structure, block_to_loops,
+                       child_blocks, block_number_to_block_object):
+    """
+    Adds the run_block steps and the loops around them. Blocks of a loaded file
+    carry the loops which they were loaded with.
+    """
+    objects = {str(number): value 
+               for number, value in block_number_to_block_object.items()}
+    usedCounters = {loop["counter"] for value in objects.values() 
+                    for loop in value.get("loops", [])}
+    def newLoop(identifier, repeats):
+        counter = next(c for c in range(1, 100) if c not in usedCounters)
+        usedCounters.add(counter)
+        return {"id": identifier, "counter": counter, "range": repeats}
+
     for block in block_structure:
-        if block == "Main":
-            mainLoop = Loop(counter = counterIndex, range = 1, steps=[])   
-            counterIndex += 1
-            sequence_data.instructions["main"].steps.append(mainLoop)
-            structureName = sequence_data.instructions["main"].steps[0]
-        else:
-            structureName = sequence_data.instructions[block]
-        for blockName in block_structure[block]:
-            if int(block_to_loops[blockName]) == 1:
-                runBlock = RunBlock(block = blockName)
-                structureName.steps.append(runBlock)
+        instructionName = "main" if block == "Main" else block
+        children = []   # block name and loops around it, outermost first
+        numbers = child_blocks.get(block, [])
+        for index, blockName in enumerate(block_structure[block]):
+            value = objects.get(str(numbers[index]), {}) \
+                                        if index < len(numbers) else {}
+            repeats = int(block_to_loops[blockName])
+            if "loops" in value:
+                loops = [dict(loop) for loop in value["loops"]]
+                # a number of repetitions which was changed in the UI
+                if repeats != int(value.get("loaded_repeats", repeats)):
+                    if loops:
+                        loops[-1]["range"] = repeats
+                    else:
+                        loops = [newLoop("new" + blockName, repeats)]
             else:
-                loopBlock = Loop(counter = counterIndex, range = block_to_loops[blockName], steps=[])
-                counterIndex += 1
-                structureName.steps.append(loopBlock)
-                runBlock = RunBlock(block = blockName)
-                for step in structureName.steps:
-                    if isinstance(step, Loop):
-                        step.steps.append(runBlock)
+                loops = [] if repeats == 1 \
+                           else [newLoop("new" + blockName, repeats)]
+            children.append((blockName, loops))
+
+        # sequences made in the UI have an outer loop in the main instruction
+        if block == "Main" and not any("loops" in value 
+                                       for value in objects.values()):
+            outer = newLoop("main", 1)
+            children = [(name, [outer] + loops) for name, loops in children]
+
+        instruction = sequence_data.instructions[instructionName]
+        openLoops = []   # (id, Loop) from the outermost to the innermost
+        for blockName, loops in children:
+            common = 0
+            while common < min(len(openLoops), len(loops)) \
+                        and openLoops[common][0] == loops[common]["id"]:
+                common += 1
+            del openLoops[common:]
+            for loop in loops[common:]:
+                loopBlock = Loop(counter = loop["counter"],
+                                 range = loop["range"], steps=[])
+                parent = openLoops[-1][1] if openLoops else instruction
+                parent.steps.append(loopBlock)
+                openLoops.append((loop["id"], loopBlock))
+            parent = openLoops[-1][1] if openLoops else instruction
+            parent.steps.append(RunBlock(block = blockName))
         if block != "Main":
-            submit_event = Submit()
-            structureName.steps.append(submit_event)
-            
+            instruction.steps.append(Submit())
 
 #############################################################
 ### Functions to get new values from the web-based UI
@@ -387,17 +451,6 @@ def getStepInformation(box):
                 timeInfo = int(float(box["start_time"]))
                 stepInformationList.extend([timeInfo])
                 
-            if box["use_equation_freqoffset"] == True:
-                freqoffsetTypeInfo = "equation"
-                freqoffsetEquationNameInfo = box["equation_freqoffset_info"]["name"]
-                stepInformationList.extend([freqoffsetTypeInfo, 
-                                            freqoffsetEquationNameInfo])
-                equationFreqOffsetInfo = box["equation_freqoffset_info"]["expression"]
-                stepInformationList.extend([equationFreqOffsetInfo])
-            else:
-                freqoffsetInfo = int(float(box["freq_offset"]))
-                stepInformationList.extend([freqoffsetInfo])
-                
             addedPhaseTypeInfo = box["rf_added_phase_type"]
             addedPhaseFloatInfo = box["rf_added_phase_float"]
             stepInformationList.extend([addedPhaseTypeInfo, 
@@ -420,8 +473,12 @@ def getStepInformation(box):
                 timeInfo = int(float(box["start_time"]))
                 stepInformationList.extend([timeInfo])
 
-            frequencyInfo = box["frequency"]
-            phaseInfo = box["phase"]
+            # numbers, also when the form field delivers text; references to
+            # equations are kept
+            frequencyInfo, phaseInfo = (value if isinstance(value, dict) 
+                                        else float(value or 0)
+                                        for value in (box["frequency"], 
+                                                      box["phase"]))
             addedPhaseTypeInfo = box["adc_added_phase_type"]
             addedPhaseFloatInfo = box["adc_added_phase_float"]
             mdhInfoList = json.loads(box["mdh"])
@@ -469,18 +526,26 @@ def getObjectInformation(typeInfo, box):
     objectInformationList = [typeInfo]
     match typeInfo:
         case "rf":
-            ## TO DO make the duration step flexible
-            durationInfo = len(box["array_info"]["array"])*20
+            # duration in ms in the UI, in us in the file
+            durationInfo = int(round(float(box["rf_duration"])*1000))
             arrayInfo = box["array_info"]["name"]
             arrayInformationList = getArrayInformation(box = box)
             initPhaseInfo = box["init_phase"]
-            #freqOffsetInfo = box["freq_offset"]
+            # the frequency offset is a number, or the name and expression of
+            # an equation
+            if box.get("use_equation_freqoffset"):
+                freqOffsetInfo = dict(box["equation_freqoffset_info"])
+                if not freqOffsetInfo["name"]:
+                    freqOffsetInfo["name"] = "equation_freq_offset_" + box["name"]
+            else:
+                freqOffsetInfo = int(float(box.get("freq_offset") or 0))
             thicknessInfo = box["thickness"]
             flipAngleInfo = box["flip_angle"]
             purposeInfo = box["purpose"]
             objectInformationList.extend([durationInfo, arrayInfo, 
                                           arrayInformationList, 
-                                          initPhaseInfo, thicknessInfo, 
+                                          initPhaseInfo, freqOffsetInfo,
+                                          thicknessInfo, 
                                           flipAngleInfo, purposeInfo])
             
         case "grad":
@@ -496,9 +561,9 @@ def getObjectInformation(typeInfo, box):
                                           tailInfo, amplitudeInfo])
             
         case "adc":
-            durationInfo = box["adc_duration"]*1e3
+            durationInfo = int(round(float(box["adc_duration"])*1000))
             samplesInfo = box["samples"]
-            dwelltimeInfo = int(box["dwell_time"])
+            dwelltimeInfo = float(box["dwell_time"])   # in us
             objectInformationList.extend([durationInfo, samplesInfo, 
                                           dwelltimeInfo])
 
