@@ -73,6 +73,12 @@ class CamrieWalker(SequenceWalker):
                 for axis, values in (("rfMagn", magnitude), ("rfPhase", phase)):
                     samples[axis][inside] = np.interp(
                             time[inside], rfTime, np.concatenate(([0], values, [0])))
+                # initial phase and frequency offset of the pulse; the phase of
+                # the offset is zero at the center, as in the Pulseq converter
+                frequency = self.value(getattr(obj, "freq_offset", 0))
+                from_center = (time[inside] - start - obj.duration / 2) * 1e-6
+                samples["rfPhase"][inside] += (np.deg2rad(obj.initial_phase)
+                                        + 2 * np.pi * frequency * from_center)
                 continue
             amplitude = obj.amplitude
             modifier = getattr(step, "amplitude", None)

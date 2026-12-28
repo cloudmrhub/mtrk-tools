@@ -223,14 +223,15 @@
 
 </h4>
 
-<p>The <code>system</code> section holds the hardware limits for which the sequence is designed. The section and each of its entries are optional; the default applies to whatever is left out. Unknown entries are rejected, so that a misspelled limit is not ignored.</p>
+<p>The <code>system</code> section holds the field strength and the hardware limits for which the sequence is designed. The section and each of its entries are optional; the default applies to whatever is left out. Unknown entries are rejected, so that a misspelled limit is not ignored.</p>
 
 <pre><code class="language-json">"system": {
     "gmax_mTm": 45,
     "slew_mTm_ms": 200,
     "rf_ringdown_time_us": 20,
     "rf_dead_time_us": 100,
-    "adc_dead_time_us": 10
+    "adc_dead_time_us": 10,
+    "b0_T": 2.89
 }
 </code></pre>
 
@@ -242,6 +243,7 @@
 <tr><td><code>rf_ringdown_time_us</code></td><td>&#181;s</td><td>20</td><td>Time needed after an RF pulse before its block ends</td></tr>
 <tr><td><code>rf_dead_time_us</code></td><td>&#181;s</td><td>100</td><td>Earliest start of an RF pulse within its block</td></tr>
 <tr><td><code>adc_dead_time_us</code></td><td>&#181;s</td><td>10</td><td>Time needed before and after an ADC within its block</td></tr>
+<tr><td><code>b0_T</code></td><td>T</td><td>2.89</td><td>Static field strength (not a limit)</td></tr>
 </tbody>
 </table>
 

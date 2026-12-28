@@ -82,6 +82,7 @@ def fillSequence(sequence_data,
                         rf_ringdown_time = limits.rf_ringdown_time_us*1e-6,
                         rf_dead_time = limits.rf_dead_time_us*1e-6,
                         adc_dead_time = limits.adc_dead_time_us*1e-6,
+                        B0 = limits.b0_T,
                         **rasters(limits)))
     source = "from the file" if "system" in sequence_data.model_fields_set \
              else "defaults, the file has no system section"
@@ -97,6 +98,7 @@ def fillSequence(sequence_data,
                                rf_ringdown_time = 0,
                                rf_dead_time = 0,
                                adc_dead_time = 0,
+                               B0 = limits.b0_T,
                                **rasters(limits))
 
     ############################################################################
@@ -298,7 +300,8 @@ class SequenceWalker:
                     self.sequence_data.objects[step.object], "freq_offset", 0))
             phase = event.phase_offset
             if event.use in ("excitation", "refocusing"):
-                phase = self.rf_phase / 180 * np.pi
+                # RF spoiling comes on top of the initial_phase of the pulse
+                phase += self.rf_phase / 180 * np.pi
             # the phase ramp of the frequency offset starts with the pulse; it
             # is taken out again at the center, where the phase is defined
             phase -= 2 * np.pi * frequency * event.shape_dur / 2

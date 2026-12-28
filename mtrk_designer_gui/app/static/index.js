@@ -7,7 +7,8 @@ const system_fields = {
     "rf_dead_time_us": ["#rfDeadSystemInput", system_defaults.rf_dead_time_us],
     "adc_dead_time_us": ["#adcDeadSystemInput", system_defaults.adc_dead_time_us],
     "grt_us": ["#grtSystemInput", system_defaults.grt_us],
-    "rf_dt_us": ["#rfDtSystemInput", system_defaults.rf_dt_us]
+    "rf_dt_us": ["#rfDtSystemInput", system_defaults.rf_dt_us],
+    "b0_T": ["#b0SystemInput", system_defaults.b0_T]
 }
 
 // Hide the spinner by default

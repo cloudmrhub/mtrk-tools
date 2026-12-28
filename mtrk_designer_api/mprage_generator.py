@@ -672,7 +672,7 @@ def mprage_generator(
     return sequence_data
 
 
-mprage = mprage_generator(n_x=128, n_y=32, n_z=8, fov_mm=(256, 256, 32), bandwidth_per_pixel=260)
+mprage = mprage_generator(n_x=128, n_y=128, n_z=24, fov_mm=(256, 256, 48), bandwidth_per_pixel=260)
 with open("mprage.mtrk", "w") as sdlFileOut:
     options = jsbeautifier.default_options()
     options.indent_size = 4

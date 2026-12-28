@@ -70,6 +70,7 @@ class System(BaseModel): # default is a Siemens Skyra
     # time grids of the hardware; event times and durations are integers in us
     grt_us: int = Field(10, gt=0)    # gradient raster time [us]
     rf_dt_us: int = Field(20, gt=0)  # time between RF samples [us]
+    b0_T: Union[int, float] = Field(2.89, gt=0)  # static field strength [T]
 
     class Config:
         extra = Extra.forbid  # a misspelled limit must not be ignored
