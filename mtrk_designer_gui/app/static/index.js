@@ -1346,6 +1346,7 @@ $(document).ready(function() {
         }
         reader.onload = function(e) {
             let data_saved = false;
+            let plots = null;
             try {
                 let text = reader.result;
                 text = text.replace(/main/g, main_block_str);
@@ -1353,13 +1354,18 @@ $(document).ready(function() {
                 save_data();
                 data_saved = true;
                 reload_data(JSON.parse(default_data_state));
+                plots = defer_plot_drawing();
                 populate_global_variables_with_sdl_data(data_sdl);
                 make_dummy_blocks();
+                // the plots saved next have to be saved under the block they show
+                $('#block-select').val(main_block_str);
                 load_block_data(main_block_str);
                 scale_boxes_amplitude();
                 reflect_loops_from_sdl();
                 finish_sdl_load();
+                plots.draw();
             } catch (e) {
+                if (plots) plots.restore();   // undoing the load has to draw again
                 let what = e instanceof SyntaxError ? "The file is not valid JSON. " : "";
                 fire_alert("Could not load SDL file. " + what + e.message);
                 console.log(e);
@@ -4915,6 +4921,60 @@ function reflect_loops_from_sdl() {
         let loops = block_to_loops[block_name];
         if (loops != 1) reflect_block_loops_change(block_name, loops, 1, main_block_str);
     }
+}
+// Every Plotly call draws its whole chart again, which makes loading a file slow
+// as the charts fill up. Between defer_plot_drawing() and draw(), the calls used
+// while loading only change the data and layout of a chart.
+function defer_plot_drawing() {
+    const set = (object, key, value) => {   // key as in Plotly, e.g. "xaxis.range"
+        let path = key.split(".");
+        let last = path.pop();
+        for (let part of path) object = object[part] || (object[part] = {});
+        object[last] = value;
+    };
+    const quiet = {
+        addTraces(plot, traces, index) {
+            traces = [].concat(traces);
+            if (index === undefined) plot.data.push(...traces);
+            else plot.data.splice(index, 0, ...traces);
+        },
+        deleteTraces(plot, indices) {
+            [].concat(indices).map(i => i < 0 ? plot.data.length + i : i)
+                .sort((a, b) => b - a)
+                .forEach(i => plot.data.splice(i, 1));
+        },
+        relayout(plot, update) {
+            for (let key in update) set(plot.layout, key, update[key]);
+        },
+        react(plot, data, layout) {
+            plot.data = data;
+            plot.layout = layout;
+        },
+        restyle(plot, update, indices) {
+            indices = indices === undefined ? plot.data.map((_, i) => i) : [].concat(indices);
+            indices.forEach(function (index, n) {
+                for (let key in update) {
+                    let value = update[key];
+                    set(plot.data[index], key, Array.isArray(value) ? value[n % value.length] : value);
+                }
+            });
+        }
+    };
+    const drawing = {};
+    for (let name in quiet) drawing[name] = Plotly[name];
+    Object.assign(Plotly, quiet);
+
+    const restore = () => Object.assign(Plotly, drawing);
+    return {
+        restore: restore,
+        draw() {
+            restore();
+            $(".dropzone").each(function () {
+                Plotly.redraw(this);
+            });
+            recalculate_mouse_to_plot_conversion_variables();
+        }
+    };
 }
 // SDL load related functions - end
 
