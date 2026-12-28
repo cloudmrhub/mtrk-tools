@@ -34,9 +34,9 @@ import numpy as np
 def mprage_generator(
     n_x: int = 256,
     n_y: int = 256,
-    n_z: int = 8,
-    fov_mm: float | tuple[float, float] = 256,
-    partition_thickness_mm: float = 1,
+    n_z: int = 4,
+    fov_mm: float | tuple[float, float] = [256,256],
+    partition_thickness_mm: float = 2,
     slice_oversampling: float = 33.3,
     te_us: int = 2400,
     ti_us: int = 907000,

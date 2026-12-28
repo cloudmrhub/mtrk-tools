@@ -110,11 +110,17 @@ function plot_sequence(data) {
             let count = samples.length / 2;
             let dwell = rf_object["duration"] / count / step_size;
             let start = item["time"]/step_size;
+            rf_data.push(0);
+            rf_text.push(object);
+            rf_data_x.push(start + running_time);
             for (let i=0; i<count; i++) {
                 rf_data.push(samples[2*i] * flip_angle);
                 rf_text.push(object);
                 rf_data_x.push(start + running_time + i*dwell);
             }
+            rf_data.push(0);
+            rf_text.push(object);
+            rf_data_x.push(start + running_time + count*dwell);
             rep_max = Math.max(rep_max, start + rf_object["duration"]/step_size);
         } else if(item["axis"] == "slice" || item["axis"] == "phase" || item["axis"] == "read") {
             let start = item["time"]/step_size;

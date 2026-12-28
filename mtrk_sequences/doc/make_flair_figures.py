@@ -122,7 +122,8 @@ def readout_train():
                zero=zero)
 
 
-def sim_result(path):
+def sim_result(path, filename="flair_sim_result.png",
+               title="Simulated T2-FLAIR TSE"):
     raw = gzip.decompress(Path(path).read_bytes())  # NIfTI, 32 bit floats
     shape = np.frombuffer(raw, "<i2", 3, 42)        # phase, readout, slices
     offset = int(np.frombuffer(raw, "<f4", 1, 108)[0])
@@ -136,9 +137,9 @@ def sim_result(path):
         ax.imshow(image[:, :, i], cmap="gray", vmin=0, vmax=vmax)
         ax.set_title(f"slice {i + 1}", color="white")
         ax.axis("off")
-    fig.suptitle("Simulated T2-FLAIR TSE", color="white")
+    fig.suptitle(title, color="white")
     fig.tight_layout()
-    fig.savefig(DOC / "flair_sim_result.png", dpi=150, facecolor="black")
+    fig.savefig(DOC / filename, dpi=150, facecolor="black")
 
 
 if __name__ == "__main__":
