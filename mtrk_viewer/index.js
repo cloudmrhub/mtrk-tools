@@ -1,63 +1,69 @@
 import data from "./miniflash.json" with { type: 'json' };
 import { createJSONEditor } from 'https://cdn.jsdelivr.net/npm/vanilla-jsoneditor/standalone.js'
 
-function dfs_visit_block(block_name, visited_blocks, steps_to_plot, data) {
-    if (block_name in visited_blocks) return;
-    visited_blocks[block_name] = true;
+// Returns data[section][name], or throws an error naming what is missing.
+function lookup(data, section, name, where) {
+    if (!data[section] || !(name in data[section])) {
+        throw new Error(`${where}: "${name}" is not defined in "${section}".`);
+    }
+    return data[section][name];
+}
 
-    let block_data = data["instructions"][block_name];
-    let steps = block_data.steps;
-    let range = 1;
-    let counter = 0;
-    if (!(block_name in steps_to_plot)) {
-        steps_to_plot[block_name] = {"counter": 0, "reps": 1, "steps": []};
+// Yields the plottable steps of a block in the order in which they are played,
+// expanding loops and run_block calls. "counters" holds the values of the loop
+// counters at the time a step is yielded.
+function* walk_steps(data, block_name, steps, counters, call_stack) {
+    const where = `Block "${block_name}"`;
+    if (!Array.isArray(steps)) {
+        throw new Error(`${where} has no list of steps.`);
     }
 
-    for (let i=0; i < steps.length; i++) {
-        let step = steps[i];
-        if (typeof step.time === 'object' && step.time.type === "equation") {
-            let equation_name = step.time.equation;
-            if (!(equation_name in data["equations"])) {
-                console.log("Equation " + equation_name + " not found in equations.");
-                return;
-            }
-            let equation = data["equations"][equation_name].equation;
-            let equation_result = evaluate_equation(equation, {}, data["settings"]);
-            if (equation_result === null) {
-                console.log("Error evaluating equation: " + equation);
-                return;
-            }
-            step.time = equation_result;
-        }
-        if (step.action == "run_block") {
-            dfs_visit_block(step.block, visited_blocks, steps_to_plot, data);
-            steps_to_plot[block_name]["steps"].push(step);
-        } else if (step.action == "loop") {
-            counter = step.counter;
-            range = step.range;
-            steps.splice(i + 1, 0, ...step.steps);
-            // TODO: verify if the loop count will always be valid like this.
-            if ("block" in step.steps[0]) {
-                let repeating_block_name = step.steps[0].block;
-                steps_to_plot[repeating_block_name] = {"counter": counter, "reps": range, "steps": []};
-            }
-        } else if (step.action == "rf" || step.action == "grad" || step.action == "adc" || step.action == "mark" || step.action == "submit") {
-            steps_to_plot[block_name]["steps"].push(step);
-        } else if (step.action == "init" || step.action == "sync" || step.action == "calc") {
-            // TODO: deal with event actions
-        }
+    // events are sorted by their time; loops, run_block and submit stay in place
+    let events = [];
+    function* flush() {
+        events.sort((a, b) => a.time - b.time);
+        yield* events;
+        events = [];
     }
-    steps_to_plot[block_name]["steps"].sort((a, b) => a.time - b.time);
+
+    for (const step of steps) {
+        if (step.action == "rf" || step.action == "grad" || step.action == "adc" || step.action == "mark") {
+            let time = step.time;
+            if (typeof time === 'object' && time.type === "equation") {
+                time = evaluate_named_equation(data, time.equation, counters, where);
+            }
+            events.push({...step, time: time, block_name: block_name});
+            continue;
+        }
+        yield* flush();
+        if (step.action == "loop") {
+            for (let i=0; i<step.range; i++) {
+                counters[step.counter] = i;
+                yield* walk_steps(data, block_name, step.steps, counters, call_stack);
+            }
+        } else if (step.action == "run_block") {
+            const block = lookup(data, "instructions", step.block, where);
+            if (call_stack.includes(step.block)) {
+                throw new Error(`${where} runs block "${step.block}", which leads to an endless recursion.`);
+            }
+            yield* walk_steps(data, step.block, block.steps, counters, [...call_stack, step.block]);
+        } else if (step.action == "submit") {
+            yield {...step, block_name: block_name};
+        }
+        // TODO: deal with init, sync and calc
+    }
+    yield* flush();
 }
 
 function plot_sequence(data) {
-    // Storing the steps that need to be plotted
-    var visited_blocks = {};
-    var steps_to_plot = {};
-    var instructions = JSON.parse(JSON.stringify(data["instructions"]));
-    for (let block_name in instructions) {
-        dfs_visit_block(block_name, visited_blocks, steps_to_plot, data);
-        visited_blocks[block_name] = true;
+    for (const section of ["instructions", "objects", "arrays"]) {
+        if (!data || typeof data[section] !== 'object') {
+            throw new Error(`The file has no "${section}" section.`);
+        }
+    }
+    const main_name = ["main", "Main"].find(name => name in data["instructions"]);
+    if (main_name === undefined) {
+        throw new Error('The "instructions" section has no "main" block.');
     }
 
     // gradient raster time [us]; 10 us for files which do not state it
@@ -88,37 +94,19 @@ function plot_sequence(data) {
 
     let running_time = 0;
     let rep_max = 0;
-    // To be used for equation amplitude
+    // current values of the loop counters, used by the equations
     var counter_to_rep = {};
-    let steps = [];
-    if ("main" in steps_to_plot) {
-        steps = steps_to_plot["main"]["steps"];
-    } else if ("Main" in steps_to_plot) {
-        steps = steps_to_plot["Main"];
-    }
+    const steps = walk_steps(data, main_name, data["instructions"][main_name].steps,
+                             counter_to_rep, [main_name]);
 
-    while (steps.length > 0) {
-        let item = steps.shift();
-        if (item["action"] == "run_block") {
-            let block_name = item["block"];
-            if (block_name in steps_to_plot) {
-                let counter = steps_to_plot[block_name]["counter"];
-                let reps = steps_to_plot[block_name]["reps"];
-                let block_steps = steps_to_plot[block_name]["steps"];
-                counter_to_rep[counter] = reps;
-                for (let rep=0; rep<reps; rep++) {
-                    let block_steps_copy = JSON.parse(JSON.stringify(block_steps));
-                    block_steps_copy[block_steps_copy.length - 1]["counter"] = counter;
-                    steps.splice(0, 0, ...block_steps_copy);
-                }
-            }
-        }
-        else if (item["action"] == "rf") {
+    for (const item of steps) {
+        const where = `Block "${item["block_name"]}"`;
+        if (item["action"] == "rf") {
             let object = item["object"];
-            let rf_object = data["objects"][object];
+            let rf_object = lookup(data, "objects", object, where);
             let flip_angle = parseFloat(rf_object["flipangle"]);
             // magnitude and phase of each sample follow each other
-            let samples = data["arrays"][rf_object["array"]]["data"];
+            let samples = lookup(data, "arrays", rf_object["array"], `Object "${object}"`)["data"];
             let count = samples.length / 2;
             let dwell = rf_object["duration"] / count / step_size;
             let start = item["time"]/step_size;
@@ -131,7 +119,7 @@ function plot_sequence(data) {
         } else if(item["axis"] == "slice" || item["axis"] == "phase" || item["axis"] == "read") {
             let start = item["time"]/step_size;
             let object = item["object"];
-            let amplitude = parseFloat(data["objects"][object]["amplitude"]);
+            let amplitude = parseFloat(lookup(data, "objects", object, where)["amplitude"]);
 
             // Updating the amplitude if available in the step.
             if ("amplitude" in item) {
@@ -140,14 +128,13 @@ function plot_sequence(data) {
                 }
                 else if ("equation" in item["amplitude"]) {
                     var equation_name = item["amplitude"]["equation"]
-                    var equation = data["equations"][equation_name]["equation"];
-                    amplitude = evaluate_equation(equation, counter_to_rep, data["settings"]);
+                    amplitude = evaluate_named_equation(data, equation_name, counter_to_rep, where);
                     data["objects"][object]["amplitude"] = amplitude;
                 }
             }
 
             let array_name = data["objects"][object]["array"];
-            let array_data = data["arrays"][array_name]["data"].map(function(x) { return x * amplitude});
+            let array_data = lookup(data, "arrays", array_name, `Object "${object}"`)["data"].map(function(x) { return x * amplitude});
 
             for (let i=0; i<array_data.length; i++) {
                 if (item["axis"] == "slice") {
@@ -169,7 +156,7 @@ function plot_sequence(data) {
         } else if (item["action"] == "adc") {
             let start = item["time"]/step_size;
             let object = item["object"];
-            let duration = data["objects"][object]["duration"]/step_size;
+            let duration = lookup(data, "objects", object, where)["duration"]/step_size;
 
             adc_data.push(0);
             adc_text.push(0);
@@ -189,10 +176,6 @@ function plot_sequence(data) {
         } else if (item["action"] == "submit") {
             running_time += rep_max;
             rep_max = 0;
-            let counter = item["counter"];
-            if (counter > 0) {
-                counter_to_rep[counter] -= 1;
-            }
         }
     }
 
@@ -519,7 +502,26 @@ function plot_sequence(data) {
     });
 }
 
+// Evaluates an entry of the "equations" section, or throws an error saying why it cannot.
+function evaluate_named_equation(data, name, counter_to_rep, where) {
+    const equation = lookup(data, "equations", name, where)["equation"];
+    const failed = `${where}: equation "${name}" (${equation}) could not be evaluated`;
+    let value;
+    try {
+        value = evaluate_equation(equation, counter_to_rep, data["settings"] || {});
+    } catch (e) {
+        throw new Error(`${failed}: ${e.message}`);
+    }
+    if (!Number.isFinite(value)) {
+        throw new Error(`${failed}: it does not give a number. Check its counters and settings.`);
+    }
+    return value;
+}
+
 function evaluate_equation(equation, counter_to_rep, settings) {
+    // int() truncates towards zero, as in C
+    const int = Math.trunc;
+
     // To replace ctr(1) with the current rep value.
     function ctr(counter_number) {
         return counter_to_rep[counter_number];
@@ -530,7 +532,7 @@ function evaluate_equation(equation, counter_to_rep, settings) {
         if (parameter in settings) {
             return settings[parameter];
         } else {
-            console.log("Parameter " + parameter + " not found in settings.");
+            throw new Error(`parameter "${parameter}" is not in the settings`);
         }
     }
 
@@ -588,7 +590,7 @@ $(document).ready(function() {
         var reader = new FileReader();
         reader.readAsText(selectedFile, "UTF-8");
         reader.onload = function(e) {
-            let newData = JSON.parse(reader.result);
+            let newData = parse_sdl(reader.result);
             if (load_sdl_file(newData)) {
                 json_editor.set({text: undefined, json: newData});
                 $("#fileViewerFileName").text("- " + selectedFile.name);
@@ -706,10 +708,27 @@ function toggle_plot_color(isDark) {
     Plotly.relayout("chart1", update);
 }
 
+function show_load_error(message) {
+    $("#alert").text("Could not display this file. " + message).show();
+}
+
+// Returns the parsed file, or null after showing why it is not valid JSON.
+function parse_sdl(text) {
+    $("#alert").hide();
+    try {
+        return JSON.parse(text);
+    } catch (e) {
+        console.log(e);
+        show_load_error("It is not valid JSON: " + e.message);
+        return null;
+    }
+}
+
 function load_sdl_file(sdl_data) {
     $("#alert").hide();
     $("#dummy-file-alert").hide();
     $("#output-sdl-alert").hide();
+    if (sdl_data === null) return false;
     try {
         plot_sequence(sdl_data);
         if (document.documentElement.getAttribute('data-bs-theme') == 'dark') {
@@ -720,7 +739,7 @@ function load_sdl_file(sdl_data) {
         }
     } catch (e) {
         console.log(e);
-        $("#alert").show();
+        show_load_error(e.message);
         return false;
     }
     return true;
@@ -737,7 +756,7 @@ window.addEventListener('load', function() {
 // var designer_url = 'http://127.0.0.1:5010';
 window.addEventListener('message', (event) => {
     if (event.origin.startsWith('http://127.0.0.1')) {
-        let received_sdl = JSON.parse(event.data);
+        let received_sdl = parse_sdl(event.data);
         if (load_sdl_file(received_sdl)) {
             $("#output-sdl-alert").show();
             json_editor.set({text: undefined, json: received_sdl});

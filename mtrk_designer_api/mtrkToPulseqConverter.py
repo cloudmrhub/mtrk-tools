@@ -555,9 +555,15 @@ def extractStepInformation(sequence_data, currentBlock, event_opts,
             case "adc":
                 adc_delay = delay
                 adcSamples = currentObject.samples * os_factor
+                # duration is in whole us; the dwell time (in ns, without
+                # oversampling) is exact if the two agree
+                adcDuration = currentObject.duration*1e-6
+                exactDuration = currentObject.samples * currentObject.dwelltime*1e-9
+                if abs(exactDuration - adcDuration) < 1e-6:
+                    adcDuration = exactDuration
                 adcEvent = pypulseq.make_adc(
                                         num_samples = adcSamples, 
-                                        duration = currentObject.duration*1e-6, 
+                                        duration = adcDuration, 
                                         delay = adc_delay*1e-6, 
                                         system = event_opts)
                 eventList.append(adcEvent)

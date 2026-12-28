@@ -231,6 +231,8 @@
     "rf_ringdown_time_us": 20,
     "rf_dead_time_us": 100,
     "adc_dead_time_us": 10,
+    "grt_us": 10,
+    "rf_dt_us": 20,
     "b0_T": 2.89
 }
 </code></pre>
@@ -243,6 +245,8 @@
 <tr><td><code>rf_ringdown_time_us</code></td><td>&#181;s</td><td>20</td><td>Time needed after an RF pulse before its block ends</td></tr>
 <tr><td><code>rf_dead_time_us</code></td><td>&#181;s</td><td>100</td><td>Earliest start of an RF pulse within its block</td></tr>
 <tr><td><code>adc_dead_time_us</code></td><td>&#181;s</td><td>10</td><td>Time needed before and after an ADC within its block</td></tr>
+<tr><td><code>grt_us</code></td><td>&#181;s</td><td>10</td><td>Gradient raster time: spacing of the values of a gradient array (integer)</td></tr>
+<tr><td><code>rf_dt_us</code></td><td>&#181;s</td><td>20</td><td>Time between RF samples for which the generators design pulses (integer). The spacing in a file follows from the duration and size of each pulse</td></tr>
 <tr><td><code>b0_T</code></td><td>T</td><td>2.89</td><td>Static field strength (not a limit)</td></tr>
 </tbody>
 </table>
@@ -264,7 +268,223 @@
 
 </h4>
 
-<div style="margin-bottom: 10px; font-size: 0px;">&nbsp;</div>
+<p>A sequence is a set of named blocks of steps. Execution starts with the block <code>main</code>. Two kinds of programs read SDL files: the <b>driver</b> sequence on the scanner (<code>mtrk_seq</code>) and the <b>Python tools</b> (<code>mtrk_designer_api</code>, with the Pulseq converter). They do not support exactly the same features; see &quot;Driver and Python Tools&quot; below.</p>
+
+<pre><code class="language-json">"instructions": {
+    "main": {
+        "print_counter": "on",
+        "print_message": "Running main loop",
+        "steps": [
+            { "action": "loop", "counter": 1, "range": 256,
+              "steps": [ { "action": "run_block", "block": "block_TR" } ] }
+        ]
+    },
+    "block_TR": {
+        "print_counter": "off",
+        "print_message": "Running TR",
+        "steps": [
+            { "action": "init", "gradients": "logical" },
+            { "action": "rf", "object": "rf_excitation", "time": 100,
+              "added_phase": { "type": "float", "float": 0 } },
+            { "action": "grad", "axis": "slice", "object": "grad_slice", "time": 0 },
+            { "action": "mark", "time": 20000 },
+            { "action": "submit" }
+        ]
+    }
+}
+</code></pre>
+
+<p>Event steps (<code>rf</code>, <code>grad</code>, <code>adc</code>, <code>sync</code>, <code>mark</code>) are collected between <code>init</code> and <code>submit</code>. Their <code>time</code> is given in &#181;s from the <code>init</code>, independently of their order in the list. The collected events end when the last of them ends; a <code>mark</code> extends this to its time and so sets the minimum duration, for example for delays.</p>
+
+<h5>Control steps</h5>
+
+<table class="table table-sm">
+<thead><tr><th>Action</th><th>Entries</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>loop</code></td><td><code>counter</code>, <code>range</code>, <code>steps</code></td><td>Runs <code>steps</code> <code>range</code> times; the counter with number <code>counter</code> goes from 0 to <code>range</code>-1</td></tr>
+<tr><td><code>run_block</code></td><td><code>block</code></td><td>Runs the steps of another block</td></tr>
+<tr><td><code>init</code></td><td><code>gradients</code></td><td>Starts a table of events. <code>gradients</code> is <code>"logical"</code> (read, phase, slice)</td></tr>
+<tr><td><code>submit</code></td><td>&ndash;</td><td>Plays out the table</td></tr>
+<tr><td><code>calc</code></td><td><code>type</code> and others</td><td>Changes a counter or a float register, see below</td></tr>
+<tr><td><code>condition</code> (driver)</td><td><code>counter</code>, <code>target</code>, <code>true</code>, <code>false</code></td><td>Runs <code>true.steps</code> if the counter equals <code>target</code>, else <code>false.steps</code></td></tr>
+<tr><td><code>debug</code> (driver)</td><td><code>message</code>, <code>counter</code>, <code>float</code> (all optional)</td><td>Writes to the scanner log</td></tr>
+</tbody>
+</table>
+
+<p>There are 64 loop counters and 64 float registers. The driver takes the slice for the gradient rotation of <code>init</code> from counter 0.</p>
+
+<h5>calc types</h5>
+
+<table class="table table-sm">
+<thead><tr><th>type</th><th>Entries</th><th>Effect</th></tr></thead>
+<tbody>
+<tr><td><code>float_rfspoil</code></td><td><code>float</code>, <code>increment</code></td><td>RF spoiling: adds <code>increment</code> [deg] to a running increment and that increment to the phase. The driver keeps the phase in register <code>float</code> and the increment in the next one</td></tr>
+<tr><td><code>counter_inc</code> (driver)</td><td><code>counter</code></td><td>Adds 1 to the counter</td></tr>
+<tr><td><code>counter_set</code> (driver)</td><td><code>counter</code>, <code>value</code></td><td>Sets the counter</td></tr>
+<tr><td><code>float_inc</code> (driver)</td><td><code>float</code></td><td>Adds 1 to the register</td></tr>
+<tr><td><code>float_set</code> (driver)</td><td><code>float</code>, <code>value</code></td><td>Sets the register</td></tr>
+<tr><td><code>float_get</code> (driver)</td><td><code>array</code>, <code>float</code>, <code>counter</code></td><td>Copies element number <code>counter</code> of the array into the register (the number given, not the value of that counter)</td></tr>
+<tr><td><code>equation</code> (driver)</td><td><code>equation</code>, <code>float</code></td><td>Stores the value of the named equation in the register</td></tr>
+</tbody>
+</table>
+
+<h5>Event steps</h5>
+
+<table class="table table-sm">
+<thead><tr><th>Action</th><th>Entries</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>rf</code></td><td><code>object</code>, <code>time</code>, <code>added_phase</code>; driver only, optional: <code>flipangle</code></td><td>Plays an RF pulse</td></tr>
+<tr><td><code>grad</code></td><td><code>object</code>, <code>time</code>, <code>axis</code>; optional: <code>amplitude</code></td><td>Plays a gradient on <code>"read"</code>, <code>"phase"</code> or <code>"slice"</code>. <code>amplitude</code> [mT/m] replaces that of the object</td></tr>
+<tr><td><code>adc</code></td><td><code>object</code>, <code>time</code>, <code>frequency</code>, <code>phase</code>, <code>added_phase</code>, <code>mdh</code></td><td>Acquires a readout; <code>frequency</code> [Hz] and <code>phase</code> [deg] are offsets</td></tr>
+<tr><td><code>sync</code></td><td><code>object</code>, <code>time</code></td><td>Plays a trigger or synchronization event</td></tr>
+<tr><td><code>mark</code></td><td><code>time</code></td><td>Minimum duration of the table</td></tr>
+</tbody>
+</table>
+
+<h5>Values which change at run time</h5>
+
+<p>Entries such as <code>amplitude</code>, <code>added_phase</code>, <code>frequency</code> and <code>phase</code> are a number or one of the following:</p>
+
+<pre><code class="language-json">{ "type": "equation", "equation": "equation_pe" }         // value of an equation
+{ "type": "float", "float": 0 }                          // float register (driver)
+{ "type": "array", "array": "table", "counter": 2 }      // array element at the value of counter 2 (driver)
+"flip"                                                   // amplitude only: change the sign
+</code></pre>
+
+<h5>mdh entries of an adc step</h5>
+
+<pre><code class="language-json">"mdh": {
+    "line":  { "type": "counter", "counter": 2 },
+    "slice": { "type": "counter", "counter": 3 }
+}
+</code></pre>
+
+<table class="table table-sm">
+<thead><tr><th>Entries</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td><code>line</code>, <code>partition</code>, <code>slice</code>, <code>echo</code>, <code>acquisition</code>, <code>repetition</code>, <code>segment</code>, <code>set</code>, <code>ida</code>, <code>idb</code>, <code>idc</code>, <code>idd</code>, <code>ide</code>, <code>center_line</code>, <code>center_partition</code>, <code>center_column</code></td><td>A number, <code>{"type": "counter", "counter": n}</code> or <code>{"type": "value", "value": v}</code></td></tr>
+<tr><td><code>ice_parameter</code></td><td>As above, with <code>"index"</code> for the number of the parameter</td></tr>
+<tr><td><code>first_scan_slice</code>, <code>last_scan_slice</code>, <code>last_scan_meas</code>, <code>last_scan_concat</code>, <code>last_line</code>, <code>patrefscan</code>, <code>patrefimascan</code>, <code>rawdata_correction</code>, <code>swapped</code></td><td><code>true</code>, <code>false</code> or <code>{"type": "counter", "counter": n, "target": v}</code> (true if the counter equals <code>v</code>)</td></tr>
+</tbody>
+</table>
+<div style="margin-bottom: 30px; font-size: 0px;">&nbsp;</div>
+
+<h4 id="objects-section">
+<div style="margin-bottom: 20px;"><i class="fas fa-minus" style="color: #c4a987; font-size: 24px; margin-right: 8px;"></i>Objects</div>
+
+</h4>
+
+<p>Objects are the events which the steps refer to by name. Every object has a <code>type</code> and a <code>duration</code> in &#181;s.</p>
+
+<table class="table table-sm">
+<thead><tr><th>type</th><th>Entries</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><code>rf</code></td><td><code>array</code>, <code>duration</code>, <code>flipangle</code>, <code>initial_phase</code>, <code>thickness</code>, <code>purpose</code>, <code>freq_offset</code></td><td><code>array</code> is of type <code>complex_float</code>. Angles in deg, <code>thickness</code> in mm, <code>freq_offset</code> in Hz (number or equation; Python tools only). <code>purpose</code> is for example <code>"excitation"</code>, <code>"refocusing"</code>, <code>"preparation"</code> or <code>"saturation"</code></td></tr>
+<tr><td><code>grad</code></td><td><code>array</code>, <code>duration</code>, <code>amplitude</code>, <code>tail</code></td><td><code>array</code> is of type <code>float</code>, normalized; <code>amplitude</code> in mT/m. <code>duration</code> is the number of values times the gradient raster time. <code>tail</code>: ramp-down time in &#181;s, 0 in the files of our generators</td></tr>
+<tr><td><code>adc</code></td><td><code>duration</code>, <code>samples</code>, <code>dwelltime</code></td><td><code>samples</code> without oversampling, <code>dwelltime</code> in ns, also without oversampling (see <code>settings.readout_os</code>). The driver also accepts a default <code>mdh</code></td></tr>
+<tr><td><code>sync</code></td><td><code>duration</code>, <code>event</code></td><td><code>event</code> is <code>"osc0"</code>, <code>"osc1"</code>, <code>"trig0"</code> or <code>"trig1"</code></td></tr>
+</tbody>
+</table>
+
+<pre><code class="language-json">"objects": {
+    "rf_excitation": { "type": "rf", "array": "rf_excitation", "duration": 1536, "initial_phase": 0,
+                       "thickness": 5, "flipangle": 90, "purpose": "excitation" },
+    "grad_slice":    { "type": "grad", "array": "grad_slice", "duration": 1900, "tail": 0, "amplitude": 6.7 },
+    "adc":           { "type": "adc", "duration": 3648, "samples": 320, "dwelltime": 11400 },
+    "ttl":           { "type": "sync", "duration": 10, "event": "osc0" }
+}
+</code></pre>
+<div style="margin-bottom: 30px; font-size: 0px;">&nbsp;</div>
+
+<h4 id="arrays-section">
+<div style="margin-bottom: 20px;"><i class="fas fa-minus" style="color: #c4a987; font-size: 24px; margin-right: 8px;"></i>Arrays</div>
+
+</h4>
+
+<table class="table table-sm">
+<thead><tr><th>Entry</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>encoding</code></td><td><code>"text"</code>: <code>data</code> is a list of numbers. <code>"base64"</code> is reserved and not implemented</td></tr>
+<tr><td><code>type</code></td><td><code>"float"</code> or <code>"complex_float"</code>; the driver also reads <code>"int"</code>, <code>"double"</code> and <code>"complex_double"</code></td></tr>
+<tr><td><code>size</code></td><td>Number of elements; a complex element counts once</td></tr>
+<tr><td><code>data</code></td><td>The values. For RF pulses pairs of magnitude and phase [rad]: m0, p0, m1, p1, ...</td></tr>
+</tbody>
+</table>
+
+<pre><code class="language-json">"arrays": {
+    "ramp": { "encoding": "text", "type": "float", "size": 3, "data": [0, 0.5, 1] },
+    "rf":   { "encoding": "text", "type": "complex_float", "size": 2, "data": [0.5, 0, 1, 3.14159] }
+}
+</code></pre>
+<div style="margin-bottom: 30px; font-size: 0px;">&nbsp;</div>
+
+<h4 id="equations-section">
+<div style="margin-bottom: 20px;"><i class="fas fa-minus" style="color: #c4a987; font-size: 24px; margin-right: 8px;"></i>Equations</div>
+
+</h4>
+
+<p>Each equation has a name and a text. It is evaluated whenever a step which refers to it runs.</p>
+
+<pre><code class="language-json">"equations": {
+    "equation_pe":       { "equation": "0.34*(ctr(2)-128)" },
+    "equation_tr_delay": { "equation": "set(TR) - 132730" }
+}
+</code></pre>
+
+<table class="table table-sm">
+<thead><tr><th>Term</th><th>Meaning</th><th>Driver</th><th>Python tools</th></tr></thead>
+<tbody>
+<tr><td><code>ctr(n)</code></td><td>Value of loop counter <code>n</code></td><td>yes</td><td>yes, but not in a <code>time</code></td></tr>
+<tr><td><code>flt(n)</code></td><td>Value of float register <code>n</code></td><td>yes</td><td>no</td></tr>
+<tr><td><code>set(X)</code></td><td>Entry <code>X</code> of <code>settings</code></td><td>no</td><td>yes</td></tr>
+<tr><td><code>+ - * / %</code>, parentheses, <code>sin</code>, <code>cos</code></td><td>Arithmetic; angles in radians</td><td>yes</td><td>yes</td></tr>
+<tr><td><code>int(x)</code></td><td>Integer from <code>x</code></td><td><b>rounds</b> to the nearest integer</td><td><b>truncates</b> towards zero</td></tr>
+</tbody>
+</table>
+
+<p>For an integer division which gives the same result in both, use <code>(a - a%n)/n</code> instead of <code>int(a/n)</code> (for <code>a</code> &ge; 0).</p>
+<div style="margin-bottom: 30px; font-size: 0px;">&nbsp;</div>
+
+<h4 id="other-sections">
+<div style="margin-bottom: 20px;"><i class="fas fa-minus" style="color: #c4a987; font-size: 24px; margin-right: 8px;"></i>File, Settings and Infos</div>
+
+</h4>
+
+<table class="table table-sm">
+<thead><tr><th>Section</th><th>Entries</th></tr></thead>
+<tbody>
+<tr><td><code>file</code></td><td><code>format</code> (<code>"mtrk-SDL"</code>), <code>version</code>, <code>measurement</code>, <code>system</code>. The driver requires <code>measurement</code>, a name for the sequence</td></tr>
+<tr><td><code>settings</code></td><td><code>readout_os</code> (readout oversampling). Further integer entries such as <code>TE</code>, <code>TR</code>, <code>TI</code> can be used with <code>set(X)</code>. The driver reads <code>readout_os</code> and <code>slices</code></td></tr>
+<tr><td><code>infos</code></td><td><code>description</code>, <code>slices</code>, <code>fov</code> [mm] (one number, or a list [read, phase, slice]), <code>dz</code> (slice thickness [mm]), <code>is3D</code>, <code>pelines</code>, <code>seqstring</code>, <code>reconstruction</code></td></tr>
+</tbody>
+</table>
+<div style="margin-bottom: 30px; font-size: 0px;">&nbsp;</div>
+
+<h4 id="readers-section">
+<div style="margin-bottom: 20px;"><i class="fas fa-minus" style="color: #c4a987; font-size: 24px; margin-right: 8px;"></i>Driver and Python Tools</div>
+
+</h4>
+
+<p>A file written for one of them may behave differently on the other:</p>
+
+<table class="table table-sm">
+<thead><tr><th>Feature</th><th>Driver (<code>mtrk_seq</code>)</th><th>Python tools</th></tr></thead>
+<tbody>
+<tr><td>Sections</td><td>All of <code>file</code>, <code>settings</code>, <code>infos</code>, <code>instructions</code>, <code>objects</code>, <code>arrays</code>, <code>equations</code> are required</td><td>Missing sections take defaults</td></tr>
+<tr><td>Entries of a step</td><td>Reads the entries it needs</td><td>The set of entries of a step must be exactly one which it knows, else the file is rejected</td></tr>
+<tr><td><code>time</code> given by an equation</td><td>Not supported, a number is required</td><td>Supported with <code>set(X)</code></td></tr>
+<tr><td><code>freq_offset</code> of an RF object</td><td>Ignored</td><td>Applied</td></tr>
+<tr><td><code>added_phase</code></td><td>Applied</td><td>Ignored; the RF spoiling phase is applied to excitation and refocusing pulses and to the ADC</td></tr>
+<tr><td><code>purpose</code> of a refocusing pulse</td><td>Recognizes <code>"refocus"</code></td><td>The generators write <code>"refocusing"</code></td></tr>
+<tr><td><code>int()</code> in equations</td><td>Rounds</td><td>Truncates</td></tr>
+<tr><td>Gradient raster</td><td>Fixed at 10 &#181;s</td><td><code>system.grt_us</code></td></tr>
+<tr><td><code>mdh</code> and <code>sync</code></td><td>Applied</td><td>Not part of the Pulseq file</td></tr>
+</tbody>
+</table>
+
+<p>The <code>generator</code> section is ignored by both.</p>
+
+
 
 </div>
 
