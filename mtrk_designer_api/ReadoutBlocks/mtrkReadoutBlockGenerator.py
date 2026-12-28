@@ -2,6 +2,7 @@ import ReadoutBlocks.readoutWaveformGenerator as rwg
 # import readoutWaveformGenerator as rwg
 import matplotlib.pyplot as plt
 import numpy as np
+import math
 import sys
 import os
 sys.path.append("C:/Users/artiga02/mtrk_designer_gui/app/mtrk_designer_api")
@@ -43,18 +44,51 @@ def insertRunBlock(base_sequence, insertion_block, previous_block, new_block):
     steps.insert(index + 1, RunBlock(action="run_block", block=new_block))
 
 
-def grid_time_us(time_us):
-    # nearest point of the 10 us hardware grid (halves round up); plain int()
+DEFAULT_DT_US = 10  # ADC dwell time [us] if no bandwidth is asked for
+
+
+def grid_time_us(time_us, grt_us):
+    # nearest point of the gradient raster (halves round up); plain int()
     # truncation of floating point times loses a whole grid step
-    return int(np.floor(time_us / 10 + 0.5 + 1e-6)) * 10
+    return int(np.floor(time_us / grt_us + 0.5 + 1e-6)) * grt_us
+
+
+def dwell_time_us(bandwidth_per_pixel, n_samples, readout_os=2,
+                  adc_raster_ns=100):
+    """
+    ADC dwell time [us], before oversampling, for a bandwidth per pixel [Hz],
+    that is 1 / (n_samples * dwell). DEFAULT_DT_US if the bandwidth is None.
+
+    The dwell time is rounded so that the oversampled dwell lies on the ADC
+    raster (100 ns, the pypulseq default) and the ADC duration is a whole
+    number of us, as stored in the file.
+    """
+    if bandwidth_per_pixel is None:
+        return DEFAULT_DT_US
+    if bandwidth_per_pixel <= 0:
+        raise ValueError("bandwidth_per_pixel has to be positive")
+    step_ns = math.lcm(adc_raster_ns * readout_os,
+                       1000 // math.gcd(n_samples, 1000))
+    dwell_ns = max(1, round(1e9 / (n_samples * bandwidth_per_pixel) / step_ns)) * step_ns
+    actual = 1e9 / (n_samples * dwell_ns)
+    if abs(actual - bandwidth_per_pixel) > 1e-6 * bandwidth_per_pixel:
+        print(f"bandwidth per pixel: {actual:.2f} Hz instead of "
+              f"{bandwidth_per_pixel} Hz (dwell time {dwell_ns/1000} us)")
+    return dwell_ns / 1000
+
+
+def adc_readout(n_samples, dt_us):
+    return AdcReadout(duration = int(round(n_samples * dt_us)),
+                      samples = int(n_samples),
+                      dwelltime = int(round(dt_us * 1000)))  # in ns
 
 
 def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_block, fov, resolution,
-                          system = None, dt = 1e-5):
+                          system = None, dt_us = DEFAULT_DT_US):
     # fov [mm] and resolution are ordered (read, phase, slice) and take one number
     #   (square; 3D if infos.is3D), two (2D) or three (3D) numbers,
     #   see rwg.parse_cartesian_geometry
-    # dt: hardware dwell time [s]
+    # dt_us: ADC dwell time [us], before readout oversampling
     # system: System object with the hardware limits, base_sequence.system if None
     system = base_sequence.system if system is None else system
     dirx = 1 # x direction, -1 left to right, 1 right to left # Blocked to -1?
@@ -64,12 +98,13 @@ def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_b
     _, matrix, is3D = rwg.parse_cartesian_geometry(fov, resolution, base_sequence.infos)
 
     ## Generating cartesian trajectory
-    blocks, time_before_center, time_after_center = rwg.cartesian(fov, resolution, dt, system, 
+    blocks, time_before_center, time_after_center = rwg.cartesian(fov, resolution, dt_us / 1e6, system, 
                                                base_sequence.infos, dirx, diry, dirz)
     
-    ## Block durations on the 10 us grid
-    before_center_us = grid_time_us(time_before_center * 1e3)
-    after_center_us = grid_time_us((time_before_center + time_after_center) * 1e3) - before_center_us
+    ## Block durations on the gradient raster
+    grt_us = system.grt_us
+    before_center_us = grid_time_us(time_before_center * 1e3, grt_us)
+    after_center_us = grid_time_us((time_before_center + time_after_center) * 1e3, grt_us) - before_center_us
 
     ## Ensuring TE is properly set
     # print("time_before_center ", time_before_center)
@@ -157,7 +192,7 @@ def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_b
                 amplitude = 1
             else:
                 amplitude = blocks[block_index][index][3]
-            grad_object = GradientObject(duration = blocks[block_index][index][1] * 10, 
+            grad_object = GradientObject(duration = blocks[block_index][index][1] * grt_us, 
                                          array = array_name, 
                                          tail = 0, 
                                          amplitude = amplitude)
@@ -182,19 +217,17 @@ def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_b
                 base_sequence.equations[equationName].update({"equation" : equation})
                 gradient = GradWithAmplitude(axis = blocks[block_index][index][2], 
                                              object = object_name, 
-                                             time = grid_time_us(blocks[block_index][index][4] * 1e5),
+                                             time = grid_time_us(blocks[block_index][index][4], grt_us),
                                              amplitude = variableAmplitude)
             else:
                 gradient = Grad(axis = blocks[block_index][index][2], 
                                 object = object_name, 
-                                time = grid_time_us(blocks[block_index][index][4] * 1e5))
+                                time = grid_time_us(blocks[block_index][index][4], grt_us))
             base_sequence.instructions["block_cartesian"]["steps"].append(gradient)    
         ## Creating ADC events, along with their respective objects       
         elif blocks[block_index][index][2] == "adc":
             ## Creating ADC objects
-            adc_object = AdcReadout(duration = blocks[block_index][index][1]*10, 
-                                    samples = int(blocks[block_index][index][1]),
-                                    dwelltime = 10000)   
+            adc_object = adc_readout(blocks[block_index][index][1], dt_us)
             ## Checking if the ADC object already exists in the objects section
             if dict(adc_object) in base_sequence.objects.values():
                 object_name = [key for key, value in base_sequence.objects.items() if value == dict(adc_object)][0] 
@@ -208,7 +241,7 @@ def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_b
                                "first_scan_slice": MdhOption(type = "counter", counter = block_index, target = 0),
                                "last_scan_slice": MdhOption(type = "counter", counter = block_index, target = matrix[1])}
             adc = Adc(object = object_name, 
-                      time = grid_time_us(blocks[block_index][index][4] * 1e5), 
+                      time = grid_time_us(blocks[block_index][index][4], grt_us), 
                       frequency = 0, 
                       phase = 0, 
                       added_phase = AddedPhase(type = "float", 
@@ -223,9 +256,10 @@ def add_cartesian_readout(base_sequence, insertion_block, previous_block, next_b
     return base_sequence
 
 def add_radial_readout(base_sequence, insertion_block, previous_block, fov, resolution,
-                       system = None):
+                       system = None, dt_us = DEFAULT_DT_US):
     system = base_sequence.system if system is None else system
-    dt = 1e-5  # hardware dwell time [s]
+    grt_us = system.grt_us
+    dt = dt_us / 1e6  # ADC dwell time [s]
     n_spokes = resolution # Is that okay?
     theta = 111.25 * np.pi / 180 # golden angle in radians
     # theta = 2*np.pi/n_spokes # angle between spokes (use golden angle?)
@@ -237,9 +271,9 @@ def add_radial_readout(base_sequence, insertion_block, previous_block, fov, reso
     ## Ensuring TE is properly set
     # print("time_before_center ", time_before_center) 
     if(type(base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time) == EquationRef):
-        base_sequence.equations[base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time.equation].equation += str(-int(time_before_center*1e2)*10)
+        base_sequence.equations[base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time.equation].equation += str(-int(time_before_center * 1e3 / grt_us + 1e-6) * grt_us)
     else:
-        base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time -= int(time_before_center*1e2)*10
+        base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time -= int(time_before_center * 1e3 / grt_us + 1e-6) * grt_us
     
     ## Finding insertion block
     for instruction in base_sequence.instructions.keys():
@@ -311,7 +345,7 @@ def add_radial_readout(base_sequence, insertion_block, previous_block, fov, reso
                 amplitude = 1
             else:
                 amplitude = blocks[block_index][index][3]
-            grad_object = GradientObject(duration = blocks[block_index][index][1] * 10, 
+            grad_object = GradientObject(duration = blocks[block_index][index][1] * grt_us, 
                                          array = array_name, 
                                          tail = 0, 
                                          amplitude = amplitude)
@@ -333,19 +367,17 @@ def add_radial_readout(base_sequence, insertion_block, previous_block, fov, reso
                 base_sequence.equations[equationName].update({"equation" : equation})
                 gradient = GradWithAmplitude(axis = blocks[block_index][index][2], 
                                              object = object_name, 
-                                             time = int(blocks[block_index][index][4]*1e5),
+                                             time = grid_time_us(blocks[block_index][index][4], grt_us),
                                              amplitude = variableAmplitude)
             else:
                 gradient = Grad(axis = blocks[block_index][index][2], 
                                 object = object_name, 
-                                time = int(blocks[block_index][index][4]*1e5))
+                                time = grid_time_us(blocks[block_index][index][4], grt_us))
             base_sequence.instructions["block_radial"]["steps"].append(gradient)    
         ## Creating ADC events, along with their respective objects       
         elif blocks[block_index][index][2] == "adc":
             ## Creating ADC objects
-            adc_object = AdcReadout(duration = blocks[block_index][index][1]*10, 
-                                    samples = int(blocks[block_index][index][1]),
-                                    dwelltime = 10000)   
+            adc_object = adc_readout(blocks[block_index][index][1], dt_us)
             ## Checking if the ADC object already exists in the objects section
             if dict(adc_object) in base_sequence.objects.values():
                 object_name = [key for key, value in base_sequence.objects.items() if value == dict(adc_object)][0] 
@@ -358,7 +390,7 @@ def add_radial_readout(base_sequence, insertion_block, previous_block, fov, reso
                                "first_scan_slice": MdhOption(type = "counter", counter = block_index, target = 0),
                                "last_scan_slice": MdhOption(type = "counter", counter = block_index, target = loop_iterations-1)}
             adc = Adc(object = object_name, 
-                      time = int(blocks[block_index][index][4]*1e5), 
+                      time = grid_time_us(blocks[block_index][index][4], grt_us), 
                       frequency = 0, 
                       phase = 0, 
                       added_phase = AddedPhase(type = "float", 
@@ -373,20 +405,21 @@ def add_radial_readout(base_sequence, insertion_block, previous_block, fov, reso
     return base_sequence
 
 def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, resolution,
-                       system = None):
+                       system = None, dt_us = DEFAULT_DT_US):
     system = base_sequence.system if system is None else system
-    gts = 1e-5  # hardware dwell time [s]
+    grt_us = system.grt_us
+    grt = grt_us / 1e6  # gradient raster time [s]
 
     ## Generating spiral trajectory
-    blocks, time_before_center, spiral_array, k, t, s = rwg.spiral_arch(fov, resolution, gts, system)
+    blocks, time_before_center, spiral_array, k, t, s = rwg.spiral_arch(fov, resolution, grt, system)
     spiral_array = np.transpose(spiral_array)  # Transpose to get the correct shape
     
     ## Ensuring TE is properly set
     # print("time_before_center ", time_before_center) 
     if(type(base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time) == EquationRef):
-        base_sequence.equations[base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time.equation].equation += str(-int(time_before_center*1e2)*10)
+        base_sequence.equations[base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time.equation].equation += str(-int(time_before_center * 1e3 / grt_us + 1e-6) * grt_us)
     else:
-        base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time -= int(time_before_center*1e2)*10
+        base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time -= int(time_before_center * 1e3 / grt_us + 1e-6) * grt_us
 
     ## Finding insertion block
     for instruction in base_sequence.instructions.keys():
@@ -454,7 +487,7 @@ def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, reso
                 base_sequence.arrays.update({array_name: {}})
                 base_sequence.arrays[array_name].update(grad_array) 
             ## Creating gradient objects
-            grad_object = GradientObject(duration = blocks[block_index][index][1] * 10, 
+            grad_object = GradientObject(duration = blocks[block_index][index][1] * grt_us, 
                                          array = array_name, 
                                          tail = 0, 
                                          amplitude = blocks[block_index][index][3])
@@ -468,13 +501,13 @@ def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, reso
             ## Creating gradient instructions
             gradient = Grad(axis = blocks[block_index][index][2], 
                             object = object_name, 
-                            time = int(blocks[block_index][index][4]*1e5))
+                            time = grid_time_us(blocks[block_index][index][4], grt_us))
             base_sequence.instructions["block_spiral"]["steps"].append(gradient)    
         ## Creating ADC events, along with their respective objects       
         elif blocks[block_index][index][2] == "adc":
             ## Creating ADC objects
-            adc_samples = int(blocks[block_index][index][1])
-            adc_dwell = 10000
+            adc_samples = int(blocks[block_index][index][1] * grt_us / dt_us + 1e-6)
+            adc_dwell = int(round(dt_us * 1000))  # in ns
             ## Adjusting adc_samples and adc_dwell to fit the hardware requirements for Siemens
             while adc_samples >= 8000:
                 adc_samples /= 2
@@ -482,7 +515,7 @@ def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, reso
                 adc_dwell *= 2
             print("adc_samples ", adc_samples, " adc_dwell ", adc_dwell)
 
-            adc_object = AdcReadout(duration = blocks[block_index][index][1]*10, 
+            adc_object = AdcReadout(duration = int(round(blocks[block_index][index][1] * grt_us)), 
                                     samples = adc_samples,
                                     dwelltime = adc_dwell)   
             ## Checking if the ADC object already exists in the objects section
@@ -497,7 +530,7 @@ def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, reso
                                "first_scan_slice": MdhOption(type = "counter", counter = block_index, target = 0),
                                "last_scan_slice": MdhOption(type = "counter", counter = block_index, target = loop_iterations-1)}
             adc = Adc(object = object_name, 
-                      time = int(blocks[block_index][index][4]*1e5), 
+                      time = grid_time_us(blocks[block_index][index][4], grt_us), 
                       frequency = 0, 
                       phase = 0, 
                       added_phase = AddedPhase(type = "float", 
@@ -527,15 +560,16 @@ def add_spiral_readout(base_sequence, insertion_block, previous_block, fov, reso
 
 
 def add_epi_readout(base_sequence, insertion_block, previous_block, fov, resolution,
-                    system = None):
+                    system = None, dt_us = DEFAULT_DT_US):
     system = base_sequence.system if system is None else system
+    grt_us = system.grt_us
     n = resolution # resolution (# of pixels (square). N = etl*nl, where etl = echo-train-len
         # and nl = # leaves (shots). nl default 1.)
     etl = resolution # echo train length
     offset = 0 # used for multi-shot EPI goes from 0 to #shots-1
     dirx = -1 # x direction of EPI -1 left to right, 1 right to left # Blocked to -1?
     diry = -1 # y direction of EPI -1 bottom-top, 1 top-bottom
-    dt = 1e-5
+    dt = dt_us / 1e6  # ADC dwell time [s]
 
     ## Generating EPI trajectory
     blocks, time_before_center = rwg.mtrk_epi(fov, n, etl, dt, system, offset, dirx, diry)
@@ -543,9 +577,9 @@ def add_epi_readout(base_sequence, insertion_block, previous_block, fov, resolut
     ## Ensuring TE is properly set
     # print("time_before_center ", time_before_center)
     if(type(base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time) == EquationRef):
-        base_sequence.equations[base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time.equation].equation += str(-int(time_before_center*1e2)*10)
+        base_sequence.equations[base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time.equation].equation += str(-int(time_before_center * 1e3 / grt_us + 1e-6) * grt_us)
     else:
-        base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time -= int(time_before_center*1e2)*10
+        base_sequence.instructions[previous_block].steps[findMarkStep(base_sequence, previous_block)].time -= int(time_before_center * 1e3 / grt_us + 1e-6) * grt_us
     
     ## Finding insertion block
     for instruction in base_sequence.instructions.keys():
@@ -644,7 +678,7 @@ def add_epi_readout(base_sequence, insertion_block, previous_block, fov, resolut
                     base_sequence.arrays[array_name].update(grad_array)
 
                 ## Creating gradient objects
-                grad_object = GradientObject(duration = blocks[block_index][index][1] * 10, 
+                grad_object = GradientObject(duration = blocks[block_index][index][1] * grt_us, 
                                              array = array_name, 
                                              tail = 0, 
                                              amplitude = blocks[block_index][index][3])
@@ -659,15 +693,13 @@ def add_epi_readout(base_sequence, insertion_block, previous_block, fov, resolut
                 ## Creating gradient instructions
                 gradient = Grad(axis = blocks[block_index][index][2], 
                                 object = object_name, 
-                                time = int(blocks[block_index][index][4]*1e5))
+                                time = grid_time_us(blocks[block_index][index][4], grt_us))
                 base_sequence.instructions["block_" + str(block_index)]["steps"].append(gradient)
 
             ## Creating ADC events, along with their respective objects       
             elif blocks[block_index][index][2] == "adc":
                 ## Creating ADC objects
-                adc_object = AdcReadout(duration = blocks[block_index][index][1]*10, 
-                                        samples = blocks[block_index][index][1], 
-                                        dwelltime = 10000)
+                adc_object = adc_readout(blocks[block_index][index][1], dt_us)
 
                 ## Checking if the ADC object already exists in the objects section
                 if dict(adc_object) in base_sequence.objects.values():
@@ -682,7 +714,7 @@ def add_epi_readout(base_sequence, insertion_block, previous_block, fov, resolut
                                    "first_scan_slice": MdhOption(type = "counter", counter = block_index, target = 0),
                                    "last_scan_slice": MdhOption(type = "counter", counter = block_index, target = loop_iterations-1)}
                 adc = Adc(object = object_name, 
-                          time = int(blocks[block_index][index][4]*1e5), 
+                          time = grid_time_us(blocks[block_index][index][4], grt_us), 
                           frequency = 0, 
                           phase = 0, 
                           added_phase = AddedPhase(type = "float", 

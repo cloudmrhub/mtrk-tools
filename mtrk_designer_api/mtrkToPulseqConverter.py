@@ -42,6 +42,15 @@ def mtrkToPulseqConverter(fileToConvert = "test.mtrk", outputFile = "test.seq",
                  write_seq=True,
                  seq_filename=outputFile)
 
+def rasters(limits):
+    """
+    The raster times of the "system" section, as arguments for pypulseq.Opts.
+    The RF raster stays at the pypulseq default of 1 us: it is the grid for RF
+    and ADC timing, not the spacing of the RF samples (rf_dt_us).
+    """
+    return dict(grad_raster_time = limits.grt_us*1e-6,
+                block_duration_raster = limits.grt_us*1e-6)
+
 def fillSequence(sequence_data, 
                  plot: bool, 
                  write_seq: bool, 
@@ -72,7 +81,8 @@ def fillSequence(sequence_data,
                         slew_unit = "T/m/s",
                         rf_ringdown_time = limits.rf_ringdown_time_us*1e-6,
                         rf_dead_time = limits.rf_dead_time_us*1e-6,
-                        adc_dead_time = limits.adc_dead_time_us*1e-6))
+                        adc_dead_time = limits.adc_dead_time_us*1e-6,
+                        **rasters(limits)))
     source = "from the file" if "system" in sequence_data.model_fields_set \
              else "defaults, the file has no system section"
     print(f"System limits ({source}): {limits}")
@@ -86,7 +96,8 @@ def fillSequence(sequence_data,
                                slew_unit = "T/m/s",
                                rf_ringdown_time = 0,
                                rf_dead_time = 0,
-                               adc_dead_time = 0)
+                               adc_dead_time = 0,
+                               **rasters(limits))
 
     ############################################################################
     ## Creating sequence structure from the SDL file
@@ -145,9 +156,8 @@ def fillSequence(sequence_data,
         seq.set_definition(key="FOV", value=[fov_x, fov_y, fov_z])
         seq.set_definition(key="Name", value=sequence_data.infos.seqstring)
         seq.set_definition(key="EPI", value=1)
-        # seq.set_definition(key="RadiofrequencyRasterTime", value=seq.rfRasterTime)
-        # seq.set_definition(key="GradientRasterTime", value=1e-5)
-        # seq.set_definition(key="GradientRasterTime", value=seq.grad_raster_time)
+        seq.set_definition(key="RadiofrequencyRasterTime", value=seq.system.rf_raster_time)
+        seq.set_definition(key="GradientRasterTime", value=limits.grt_us*1e-6)
         # seq.set_definition(key="AdcRasterTime", value=seq.adc_raster_time)
 
         seq.write(seq_filename)
@@ -465,12 +475,11 @@ def extractStepInformation(sequence_data, currentBlock, event_opts,
             case "rf":
                 alpha = currentObject.flipangle
                 sliceThickness = currentObject.thickness*1e-3
-                phaseOffset = currentObject.initial_phase
+                # degrees in the mtrk file, radians in pypulseq
+                phaseOffset = currentObject.initial_phase * math.pi / 180
                 # the array holds (magnitude, phase [rad]) pairs
                 rfData = np.array(currentArray.data)
                 rfSignalArray = rfData[0::2] * np.exp(1j * rfData[1::2])
-                rasterTime = int(currentObject.duration / (10*currentArray.size) )
-                seq.rfRasterTime = 1e-5 * rasterTime
                 rfDwellTime = currentObject.duration / currentArray.size
                 ## TO DO make the time bandwidth product flexible
                 timeBwProduct = 2.7

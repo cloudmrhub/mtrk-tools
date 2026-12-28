@@ -6,13 +6,14 @@
 
 from SDL_read_write.pydanticSDLHandler import *
 from simpleWaveformGenerator import *
-from ReadoutBlocks.mtrkReadoutBlockGenerator import add_cartesian_readout
+from ReadoutBlocks.mtrkReadoutBlockGenerator import add_cartesian_readout, dwell_time_us
 import json
 import jsbeautifier
 import re
 import numpy as np
 
-def se2dms_generator(system: System = None):
+def se2dms_generator(system: System = None,
+                     bandwidth_per_pixel: float = None):
     """
     Generates a spin echo 2D multislice sequence data object.
 
@@ -63,8 +64,13 @@ def se2dms_generator(system: System = None):
 
     ## RF excitation and refocusing pulse
 
+    grt_us = sequence_data.system.grt_us    # gradient raster time
+    rf_dt_us = sequence_data.system.rf_dt_us  # time between RF samples
+
     # Generating the RF pulse
-    magnitude, phase = pulse_designer("sinc", [128, 1])
+    rf_samples = 128
+    magnitude, phase = pulse_designer("sinc", [rf_samples, 1])
+    rf_duration_us = rf_samples * rf_dt_us
     # preparing the interleaved format for SDL
     interleaved_magnitude_and_phase = [] 
     for i in range(len(magnitude)):
@@ -74,27 +80,26 @@ def se2dms_generator(system: System = None):
     # Generating slice selection gradient
     gamma = 42.577e6  # Hz/T
     time_bw_product = 2.7
-    BW = time_bw_product/(2560e-6)  # RF bandwidth in Hz
+    BW = time_bw_product/(rf_duration_us*1e-6)  # RF bandwidth in Hz
     dz = sequence_data.infos.dz * 1e-3 # slice thickness in meters
     G_slice = BW / (gamma * dz)  # in T/m
     grad_slisel_amplitude = round(G_slice * 1e3, 2)  # convert to mT/m
 
-    dt = 10  # 10 µs
     # the RF pulse starts and ends a ramp time from the ends of the gradient
-    ramp = max(400, int(np.ceil(max(system.rf_dead_time_us,
-                                    system.rf_ringdown_time_us) / dt)) * dt)
-    plateau = 256 * dt
-    grad_slisel_waveform, amp, grad_slisel_ru_us, rd_us, pt_us = trap_grad(ramp, ramp, plateau, dt)
+    ramp = int(np.ceil(max(400, system.rf_dead_time_us,
+                           system.rf_ringdown_time_us) / grt_us)) * grt_us
+    plateau = int(np.ceil(rf_duration_us / grt_us)) * grt_us
+    grad_slisel_waveform, amp, grad_slisel_ru_us, rd_us, pt_us = trap_grad(ramp, ramp, plateau, grt_us)
 
     # Generating slice refocusing gradient
     # slice_selection_half_area = (((ramp + plateau))/2)*grad_slisel_amplitude
-    slice_selection_half_area = np.sum(grad_slisel_waveform)*grad_slisel_amplitude/2*10  # take discretization into account
-    grad_sliref_waveform, grad_sliref_amplitude, ru_us, rd_us, pt_us = ramp_sampled_trap_grad(slice_selection_half_area, system.gmax_mTm, system.slew_mTm_ms, dt)
+    slice_selection_half_area = np.sum(grad_slisel_waveform)*grad_slisel_amplitude/2*grt_us  # take discretization into account
+    grad_sliref_waveform, grad_sliref_amplitude, ru_us, rd_us, pt_us = ramp_sampled_trap_grad(slice_selection_half_area, system.gmax_mTm, system.slew_mTm_ms, grt_us)
 
     # Generating crusher gradients
     dephasing = 10 * np.pi
     crusher_gradient_area = (dephasing*1e3) / (2*np.pi*gamma*1e-6 * 5e-3)  # in mT/m/s
-    grad_crush_waveform, grad_crush_amplitude, ru_us, rd_us, pt_us = ramp_sampled_trap_grad(crusher_gradient_area, system.gmax_mTm, system.slew_mTm_ms, dt)
+    grad_crush_waveform, grad_crush_amplitude, ru_us, rd_us, pt_us = ramp_sampled_trap_grad(crusher_gradient_area, system.gmax_mTm, system.slew_mTm_ms, grt_us)
     for i, value in enumerate(grad_crush_waveform[0]):
         grad_crush_waveform[0][i] = np.round(value, 4)  # rounding to 4 decimal places for mT/m
 
@@ -103,7 +108,7 @@ def se2dms_generator(system: System = None):
     # Synchronizing with system
     # Object
     ttl_sync = Ttl(
-        duration=10,
+        duration=grt_us,
         event="osc0")
     
     # Event
@@ -122,7 +127,7 @@ def se2dms_generator(system: System = None):
     # Object
     grad_slice_select = GradientObject(
         array="grad_slisel",
-        duration=len(grad_slisel_waveform[0]) * 10,  
+        duration=len(grad_slisel_waveform[0]) * grt_us,  
         tail=0,
         amplitude=grad_slisel_amplitude)
     
@@ -152,7 +157,7 @@ def se2dms_generator(system: System = None):
     # Object
     rfpulse = RfExcitation(
         array="rfpulse",
-        duration=len(interleaved_magnitude_and_phase)/2 * 20,
+        duration=len(interleaved_magnitude_and_phase)/2 * rf_dt_us,
         initial_phase=0,
         freq_offset=equation_ref_freq_offset_slice_sel_rf_event,
         thickness=5,
@@ -162,7 +167,8 @@ def se2dms_generator(system: System = None):
     # Event
     rf_event = Rf(
         object="rf_excitation",
-        time=(grad_slice_select.duration/2) - (rfpulse.duration/2),
+        time=int(round((grad_slice_select.duration - rfpulse.duration)
+                       / 2 / grt_us)) * grt_us,
         added_phase= AddedPhase(
             type="float",
             float=0))
@@ -178,7 +184,7 @@ def se2dms_generator(system: System = None):
     # Object
     grad_slice_select_refocusing = GradientObject(
         array="grad_sliref",  
-        duration=len(grad_sliref_waveform[0]) * 10, 
+        duration=len(grad_sliref_waveform[0]) * grt_us, 
         tail=0,
         amplitude=-grad_sliref_amplitude)
 
@@ -186,13 +192,13 @@ def se2dms_generator(system: System = None):
     slice_refocus_gradient_event = Grad(
         axis="slice",
         object="grad_slice_select_refocusing",
-        time=grad_slice_select.duration + 10)
+        time=grad_slice_select.duration + grt_us)
     
     # Defining the gradient for slice selection refocus of se
     # Object
     grad_slice_select_refocus = GradientObject(
         array="grad_slisel",  
-        duration=len(grad_slisel_waveform[0]) * 10, 
+        duration=len(grad_slisel_waveform[0]) * grt_us, 
         tail=0,
         amplitude=grad_slisel_amplitude)
     
@@ -202,7 +208,7 @@ def se2dms_generator(system: System = None):
     equation_slice_ref_gradient_event = Equation(equation = "set(TE)/2" + \
                         " - " + str(grad_slice_select_refocus.duration/2) + \
                         " + " + str(rfpulse.duration/2) + \
-                        " + " + str(rf_event.time) + " + 10 ")
+                        " + " + str(rf_event.time) + " + " + str(grt_us) + " ")
         
     slice_ref_gradient_event = Grad(
         axis="slice",
@@ -220,7 +226,7 @@ def se2dms_generator(system: System = None):
     # Object
     grad_crusher = GradientObject(
         array="grad_crush",
-        duration=len(grad_crush_waveform[0]) * 10, 
+        duration=len(grad_crush_waveform[0]) * grt_us, 
         tail=0,
         amplitude=grad_crush_amplitude)
     
@@ -230,7 +236,7 @@ def se2dms_generator(system: System = None):
     equation_crusher_gradient_event_s1 = Equation(equation = "set(TE)/2" + \
                         " - " + str(grad_slice_select_refocus.duration/2 + grad_crusher.duration) + \
                         " + " + str(rfpulse.duration/2) + \
-                        " + " + str(rf_event.time) + " + 10 ")
+                        " + " + str(rf_event.time) + " + " + str(grt_us) + " ")
     
     #start_time_crusher_gradient_event_s1 = TE/2 - (grad_slice_select_refocus.duration/2 + grad_crusher.duration) - 20
     crusher_gradient_event_s1 = Grad(
@@ -257,7 +263,7 @@ def se2dms_generator(system: System = None):
     # Object
     rfpulse_refocusing = RfExcitation(
         array="rfpulse_refocusing",
-        duration=len(interleaved_magnitude_and_phase)/2 * 20, 
+        duration=len(interleaved_magnitude_and_phase)/2 * rf_dt_us, 
         initial_phase=0,
         freq_offset=equation_ref_freq_offset_slice_sel_rf_event,
         thickness=5,
@@ -270,7 +276,7 @@ def se2dms_generator(system: System = None):
     equation_rf_ref_event = Equation(equation = "set(TE)/2" + \
                         " - " + str(rfpulse_refocusing.duration/2) + \
                         " + " + str(rfpulse.duration/2) + \
-                        " + " + str(rf_event.time) + " + 10 ")
+                        " + " + str(rf_event.time) + " + " + str(grt_us) + " ")
     rf_ref_event = Rf(
         object="rf_refocusing",
         time=equation_ref_rf_ref_event,
@@ -285,7 +291,7 @@ def se2dms_generator(system: System = None):
     equation_crusher_gradient_event_s2 = Equation(equation = "set(TE)/2" + \
                        " + " + str(grad_slice_select_refocus.duration/2) + \
                        " + " + str(rfpulse.duration/2) + \
-                       " + " + str(rf_event.time) + " + 10 ")
+                       " + " + str(rf_event.time) + " + " + str(grt_us) + " ")
     crusher_gradient_event_s2 = Grad(
         axis="slice",
         object="grad_crusher",
@@ -304,7 +310,7 @@ def se2dms_generator(system: System = None):
                         equation = "equation_te_event")
     equation_te_event = Equation(equation = "set(TE) " \
                         " + " + str(rfpulse.duration/2) + \
-                        " + " + str(rf_event.time) + " + 10 ")
+                        " + " + str(rf_event.time) + " + " + str(grt_us) + " ")
     te_event = Mark(time=equation_ref_te_event)
     
     
@@ -312,7 +318,7 @@ def se2dms_generator(system: System = None):
     # Object
     grad_spoiler = GradientObject(
         array="grad_crush",
-        duration=len(grad_crush_waveform[0]) * 10, 
+        duration=len(grad_crush_waveform[0]) * grt_us, 
         tail=0,
         amplitude=grad_crush_amplitude)
     
@@ -330,7 +336,7 @@ def se2dms_generator(system: System = None):
                         equation = "equation_tr_event")
     equation_tr_event = Equation(equation = "set(TR) - set(TE) " \
                         " - " + str(rfpulse.duration/2) + \
-                        " - " + str(rf_event.time) + " - 10 ")
+                        " - " + str(rf_event.time) + " - " + str(grt_us) + " ")
     tr_event = Mark(time=equation_ref_tr_event ) # - start_time_crusher_gradient_event_s1 - grad_crusher.duration)
     
 
@@ -477,7 +483,10 @@ def se2dms_generator(system: System = None):
                           "block_spoiler", 
                           sequence_data.infos.fov,
                           sequence_data.infos.pelines,
-                          system = system)
+                          system = system,
+                          dt_us = dwell_time_us(bandwidth_per_pixel,
+                                                sequence_data.infos.pelines,
+                                                sequence_data.settings.readout_os))
 
     return sequence_data
 

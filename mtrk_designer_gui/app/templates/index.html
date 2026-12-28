@@ -360,8 +360,8 @@
                             <input type="number" class="form-control" id="input_slew" placeholder=200 value=200>
                           </div>
                           <div class="form-group grad-param trap-param ramp-sampled-param">
-                            <label for="dt">Sample Time / dt (&#181;s)</label>
-                            <input type="number" class="form-control" id="dt" placeholder=1e-5 value=1e-5 disabled>
+                            <label for="grt">Gradient raster time (s)</label>
+                            <input type="number" class="form-control" id="grt" value="{{ system_defaults.grt_us / 1000000 }}" disabled>
                           </div>
                           <div class="form-group rf-param slr-param">
                             <label for="tb">RF Pulse Time-Bandwidth Product</label>
@@ -761,6 +761,14 @@
                                 <div class="accordion-input-item">
                                   <label for="adcDeadSystemInput" class="form-label accordion-input-label">ADC dead time (&#181;s)</label>
                                   <input type="number" min="0" step="any" class="form-control" id="adcDeadSystemInput" placeholder="{{ system_defaults.adc_dead_time_us }}">
+                                </div>
+                                <div class="accordion-input-item">
+                                  <label for="grtSystemInput" class="form-label accordion-input-label">Gradient raster time (&#181;s)</label>
+                                  <input type="number" min="1" step="1" class="form-control" id="grtSystemInput" placeholder="{{ system_defaults.grt_us }}">
+                                </div>
+                                <div class="accordion-input-item">
+                                  <label for="rfDtSystemInput" class="form-label accordion-input-label">RF sample time (&#181;s)</label>
+                                  <input type="number" min="1" step="1" class="form-control" id="rfDtSystemInput" placeholder="{{ system_defaults.rf_dt_us }}">
                                 </div>
                               </div>
                             </div>

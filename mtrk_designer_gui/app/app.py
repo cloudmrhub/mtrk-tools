@@ -130,20 +130,20 @@ def generate_waveform():
             ramp_up = waveform_data.get("ramp_up_time")
             ramp_down = waveform_data.get("ramp_down_time")
             plateau = waveform_data.get("plateau_time")
-            dt = waveform_data.get("dt")
-            generated_waveform, ampl, ramp_up_time, ramp_down_time, plateau_duration = trap_grad(ramp_up, ramp_down, plateau, dt)
+            grt = waveform_data.get("grt")
+            generated_waveform, ampl, ramp_up_time, ramp_down_time, plateau_duration = trap_grad(ramp_up, ramp_down, plateau, grt)
         elif waveform_type == "min_trap":
             area = waveform_data.get("input_area")
             gmax = waveform_data.get("input_gmax")
             slew = waveform_data.get("input_slew")
-            dt = waveform_data.get("dt")
-            generated_waveform, ampl, ramp_up_time, ramp_down_time, plateau_duration = min_trap_grad(area, gmax, slew, dt)
+            grt = waveform_data.get("grt")
+            generated_waveform, ampl, ramp_up_time, ramp_down_time, plateau_duration = min_trap_grad(area, gmax, slew, grt)
         elif waveform_type == "ramp_sampled":
             area = waveform_data.get("input_area")
             gmax = waveform_data.get("input_gmax")
             slew = waveform_data.get("input_slew")
-            dt = waveform_data.get("dt")
-            generated_waveform, ampl, ramp_up_time, ramp_down_time, plateau_duration = ramp_sampled_trap_grad(area, gmax, slew, dt)
+            grt = waveform_data.get("grt")
+            generated_waveform, ampl, ramp_up_time, ramp_down_time, plateau_duration = ramp_sampled_trap_grad(area, gmax, slew, grt)
     elif event_type == "rf":
         if waveform_type == "slr":
             tb = waveform_data.get("tb")

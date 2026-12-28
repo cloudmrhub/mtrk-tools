@@ -123,6 +123,10 @@ def updateSDLFile(sequence_data, boxes, configurations,
         sdlFileOut.write(str(boxes))
         sdlFileOut.write("\n\n") 
     
+    # hardware limits; the defaults apply to what the UI does not send
+    sequence_data.system = System(**configurations.get("system", {}))
+    grt_us = sequence_data.system.grt_us
+
     for boxKey in keys:
         boxList = boxes[boxKey]
         for box in boxList:
@@ -145,7 +149,8 @@ def updateSDLFile(sequence_data, boxes, configurations,
                                         boxes = boxList,
                                         instructionName = instructionName,
                                         instructionHeader = instructionHeader,
-                                        instructionEndTime = instructionEndTime)
+                                        instructionEndTime = instructionEndTime,
+                                        grt_us = grt_us)
         completeInstructionInformation(
                         sequence_data = sequence_data, 
                         instructionInformationList = instructionInformationList)
@@ -153,8 +158,6 @@ def updateSDLFile(sequence_data, boxes, configurations,
     makeBlockStructure(sequence_data, block_structure, block_to_loops,
                        child_blocks or {}, block_number_to_block_object)    
     
-    # hardware limits; the defaults apply to what the UI does not send
-    sequence_data.system = System(**configurations.get("system", {}))
     fileInformationList = getFileInformation(configurations = configurations)
     completeFileInformation(sequence_data = sequence_data, 
                             fileInformationList = fileInformationList)
@@ -328,7 +331,8 @@ def getSequenceInfoInformation(configurations):
                                    reconstructionInfo]
     return sequenceInfoInformationList
 
-def getInstructionInformation(boxes, instructionName, instructionHeader, instructionEndTime):
+def getInstructionInformation(boxes, instructionName, instructionHeader, instructionEndTime,
+                              grt_us):
     """
     Get instruction information from the web-based UI.
 
@@ -345,7 +349,7 @@ def getInstructionInformation(boxes, instructionName, instructionHeader, instruc
     allStepInformationLists = []
     initInfo = ""
     for box in boxes:
-        stepInformationList = getStepInformation(box)
+        stepInformationList = getStepInformation(box, grt_us)
         if box["type"] == "loop" and stepInformationList in \
                                                         allStepInformationLists:
             pass
@@ -358,7 +362,7 @@ def getInstructionInformation(boxes, instructionName, instructionHeader, instruc
                                   allStepInformationLists, initInfo]
     return instructionInformationList
             
-def getStepInformation(box):
+def getStepInformation(box, grt_us):
     """
     Get step information from the web-based UI.
 
@@ -383,7 +387,7 @@ def getStepInformation(box):
             derivedBox = {'type': 'run_block', 'name': box["name"]} 
             allStepInformationLists = []
             # for stepInformationList in allStepInformationLists:
-            newStepInformationList = getStepInformation(derivedBox)
+            newStepInformationList = getStepInformation(derivedBox, grt_us)
             allStepInformationLists.append(newStepInformationList)
             stepInformationList.extend([counterInfo, rangeInfo, 
                                         allStepInformationLists])  
@@ -400,7 +404,7 @@ def getStepInformation(box):
         case "sync":
             objectInfo = box["inputSyncObject"]
             objectInformationList = getObjectInformation(typeInfo = actionName, 
-                                                         box = box)
+                                                         box = box, grt_us = grt_us)
             timeInfo = int(float(box["inputSyncTime"]))
             stepInformationList.extend([objectInfo, objectInformationList,
                                         timeInfo]) 
@@ -409,7 +413,7 @@ def getStepInformation(box):
             axisInfo = box["axis"]
             objectInfo = box["name"]
             objectInformationList = getObjectInformation(typeInfo = actionName, 
-                                                         box = box)
+                                                         box = box, grt_us = grt_us)
             stepInformationList.extend([axisInfo, objectInfo, 
                                         objectInformationList])
             
@@ -438,7 +442,7 @@ def getStepInformation(box):
         case "rf":
             objectInfo= box["name"]
             objectInformationList = getObjectInformation(typeInfo = actionName, 
-                                                         box = box)
+                                                         box = box, grt_us = grt_us)
             stepInformationList.extend([objectInfo, objectInformationList])
             if box["use_equation_time"] == True:
                 timeTypeInfo = "equation"
@@ -459,7 +463,7 @@ def getStepInformation(box):
         case "adc":
             objectInfo = box["name"]
             objectInformationList = getObjectInformation(typeInfo = actionName, 
-                                                         box = box)
+                                                         box = box, grt_us = grt_us)
             stepInformationList.extend([objectInfo, objectInformationList])
 
             if box["use_equation_time"] == True:
@@ -508,13 +512,14 @@ def getStepInformation(box):
             pass
     return stepInformationList
             
-def getObjectInformation(typeInfo, box):
+def getObjectInformation(typeInfo, box, grt_us):
     """
     Get the information of an object based on its type.
 
     Args:
         typeInfo (str): The type of the object.
         box (dict): The box containing the object information.
+        grt_us (int): Gradient raster time [us].
 
     Returns:
         list: A list containing the object information.
@@ -549,7 +554,7 @@ def getObjectInformation(typeInfo, box):
                                           flipAngleInfo, purposeInfo])
             
         case "grad":
-            durationInfo = len(box["array_info"]["array"])*10
+            durationInfo = len(box["array_info"]["array"])*grt_us
             arrayName = box["array_info"]["name"]
             arrayInformationList = getArrayInformation(box = box)
             # TO DO add "tail" to the dictionnary

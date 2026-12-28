@@ -304,7 +304,9 @@ def completeInstructionInformation(sequence_data, instructionInformationList):
                         mark_event.time.equation].equation = \
                                                   instructionInformationList[3][0]
             else:
-                mark_event = Mark(time = round(endTime*100)*10)
+                # endTime in ms; on the gradient raster
+                grt_us = sequence_data.system.grt_us
+                mark_event = Mark(time = round(endTime*1000/grt_us)*grt_us)
             if mark_event is not None:
                 instructionToModify.steps.append(mark_event)
             if mark_event is not None or len(allStepInformationLists) > 0:

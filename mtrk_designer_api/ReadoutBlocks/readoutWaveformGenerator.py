@@ -19,7 +19,7 @@ __all__ = [
 ]
 
 
-def min_trap_grad(area, gmax, dgdt, dt):
+def min_trap_grad(area, gmax, dgdt, grt):
     r"""Minimal duration trapezoidal gradient designer. Design for target area
     under the flat portion (for non-ramp-sampled pulses)
 
@@ -27,7 +27,7 @@ def min_trap_grad(area, gmax, dgdt, dt):
         area (float): pulse area in (g*sec)/cm
         gmax (float): maximum gradient in g/cm
         dgdt (float): max slew rate in g/cm/sec
-        dt (float): sample time in sec
+        grt (float): gradient raster time in sec
 
     Returns:
         2-element tuple containing
@@ -44,15 +44,15 @@ def min_trap_grad(area, gmax, dgdt, dt):
 
         # finish design with discretization
         # make a flat portion of magnitude a and enough area for the swath
-        pts = np.floor(area / a / dt)
+        pts = np.floor(area / a / grt)
         flat = np.ones((1, int(pts)))
-        flat = flat / np.sum(flat) * area / dt
+        flat = flat / np.sum(flat) * area / grt
         if np.max(flat) > gmax:
-            flat = np.ones((1, int(np.ceil(area / gmax / dt))))
-            flat = flat / np.sum(flat) * area / dt
+            flat = np.ones((1, int(np.ceil(area / gmax / grt))))
+            flat = flat / np.sum(flat) * area / grt
 
         # make attack and decay ramps
-        ramppts = int(np.ceil(np.max(flat) / dgdt / dt))
+        ramppts = int(np.ceil(np.max(flat) / dgdt / grt))
         ramp_up = np.linspace(0, ramppts, num=ramppts + 1) / ramppts * np.max(flat)
         ramp_dn = np.linspace(ramppts, 0, num=ramppts + 1) / ramppts * np.max(flat)
 
@@ -65,7 +65,7 @@ def min_trap_grad(area, gmax, dgdt, dt):
     return np.expand_dims(trap, axis=0), ramppts
 
 
-def trap_grad(area, gmax, dgdt, dt, *args):
+def trap_grad(area, gmax, dgdt, grt, *args):
     r"""General trapezoidal gradient designer for total target area
     (for rewinders)
 
@@ -73,7 +73,7 @@ def trap_grad(area, gmax, dgdt, dt, *args):
         area (float): pulse area in (g*sec)/cm
         gmax (float): maximum gradient in g/cm
         dgdt (float): max slew rate in g/cm/sec
-        dt (float): sample time in sec
+        grt (float): gradient raster time in sec
 
     Returns:
         2-element tuple containing
@@ -89,8 +89,8 @@ def trap_grad(area, gmax, dgdt, dt, *args):
 
     if np.abs(area) > 0:
         if rampsamp:
-            ramppts = int(np.ceil(gmax / dgdt / dt))
-            triareamax = ramppts * dt * gmax
+            ramppts = int(np.ceil(gmax / dgdt / grt))
+            triareamax = ramppts * grt * gmax
             sign = 1
             if area<0:
                 area = -area
@@ -98,29 +98,29 @@ def trap_grad(area, gmax, dgdt, dt, *args):
             if triareamax > np.abs(area):
                 # triangle pulse
                 newgmax = np.sqrt(np.abs(area) * dgdt)
-                ramppts = int(np.ceil(newgmax / dgdt / dt))
+                ramppts = int(np.ceil(newgmax / dgdt / grt))
                 ramp_up = np.linspace(0, ramppts, num=ramppts + 1) / ramppts
                 ramp_dn = np.linspace(ramppts, 0, num=ramppts + 1) / ramppts
                 pulse = sign * np.concatenate((ramp_up, ramp_dn))
             else:
                 # trapezoid pulse
-                nflat = int(np.ceil((area - triareamax) / gmax / dt / 2) * 2)
+                nflat = int(np.ceil((area - triareamax) / gmax / grt / 2) * 2)
                 # nflat = np.abs(nflat) # this is a test
                 ramp_up = np.linspace(0, ramppts, num=ramppts + 1) / ramppts
                 ramp_dn = np.linspace(ramppts, 0, num=ramppts + 1) / ramppts
                 pulse = sign * np.concatenate((ramp_up, np.ones(nflat), ramp_dn))
 
-            trap = pulse * (area / (sum(pulse) * dt))
+            trap = pulse * (area / (sum(pulse) * grt))
 
         else:
             # make a flat portion of magnitude gmax
             # and enough area for the entire swath
-            flat = np.ones(1, np.ceil(area / gmax / dt))
-            flat = flat / sum(flat) * area / dt
+            flat = np.ones(1, np.ceil(area / gmax / grt))
+            flat = flat / sum(flat) * area / grt
             flat_top = np.max(flat)
 
             # make attack and decay ramps
-            ramppts = int(np.ceil(np.max(flat) / dgdt / dt))
+            ramppts = int(np.ceil(np.max(flat) / dgdt / grt))
             ramp_up = np.linspace(0, ramppts, num=ramppts + 1) / ramppts * flat_top
             ramp_dn = np.linspace(ramppts, 0, num=ramppts + 1) / ramppts * flat_top
             trap = np.concatenate((ramp_up, flat, ramp_dn))
@@ -410,9 +410,9 @@ def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
         fov (float or sequence): imaging field of view in mm, ordered
             (read, phase, slice). See parse_cartesian_geometry.
         resolution (int or sequence): matrix size, ordered (read, phase, slice).
-        dt (float): sample time in s.
-        system (System): hardware limits; gmax_mTm, slew_mTm_ms and
-            adc_dead_time_us are used.
+        dt (float): ADC dwell time in s (before readout oversampling).
+        system (System): hardware limits; gmax_mTm, slew_mTm_ms,
+            adc_dead_time_us and grt_us are used.
         infos (Info): structure with sequence information
         dirx (int): x direction, -1 left to right, 1 right to left
         diry (int): y direction, -1 posterior-anterior, 1 anterior-posterior
@@ -435,7 +435,8 @@ def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
     nx, ny = matrix[0], matrix[1]
     gamp, gslew = system.gmax_mTm, system.slew_mTm_ms
     
-    s = gslew * dt * 1000
+    grt = system.grt_us / 1e6  # gradient raster time [s]
+    s = gslew * grt * 1000     # largest step per raster time
     scaley = 20 # original value 20
 
 
@@ -443,18 +444,19 @@ def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
     gamma = 42.577e6  # Hz/T
     g = (1 / (dt)) / (gamma * fovx * 1e-3 ) * 1e3 # mT/m
     if g > gamp:
-        g = gamp
-        print("max g reduced to {}".format(g))
+        raise ValueError(f"the readout needs {g:.1f} mT/m, more than {gamp}; "
+                         "lower the bandwidth or enlarge the FOV")
 
     # readout trapezoid
     adc = np.ones((1, nx))
-    gxro = g * np.ones((1, nx))  # plateau of readout trapezoid
-    areapd = np.sum(gxro) * dt
+    # plateau of the readout trapezoid: whole raster times, covering the ADC
+    plateau_pts = int(np.ceil(nx * dt / grt - 1e-6))
+    gxro = g * np.ones((1, plateau_pts))
 
     ramp = np.expand_dims(np.linspace(0, g, int(np.ceil(g / s))+1), axis=0)
     # the ADC starts one sample after the ramp up; the plateau is extended if the
     # ADC dead time needs more room before or after the ADC
-    dead_pts = int(np.ceil(system.adc_dead_time_us * 1e-6 / dt - 1e-6))
+    dead_pts = int(np.ceil(system.adc_dead_time_us * 1e-6 / grt - 1e-6))
     pre_pts = max(0, dead_pts - (ramp.size + 1))
     post_pts = max(0, dead_pts - (ramp.size - 1))
     gxro = dirx * np.concatenate((ramp, np.full((1, pre_pts), g), gxro,
@@ -464,40 +466,40 @@ def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
     # x prewinder: cancels the readout moment played up to the ADC center, so that
     # the echo forms there.
     adc_start_pts = ramp.size + 1 + pre_pts
-    plateau_pts_to_center = adc_start_pts + nx // 2 - ramp.size
-    area = (np.sum(ramp) + g * plateau_pts_to_center) * dt
-    gxprew = trap_grad(area, gamp, gslew * 1000, dt)[0]
+    plateau_time_to_center = (adc_start_pts - ramp.size) * grt + nx / 2 * dt
+    area = np.sum(ramp) * grt + g * plateau_time_to_center
+    gxprew = trap_grad(area, gamp, gslew * 1000, grt)[0]
 
     gxprew = -1 * dirx * np.concatenate(
         (np.zeros((1, (gxprew.size + ramp.size) % 2)), gxprew), axis=1
     )
     
     #areagx = area
-    #gxrep = dirx * trap_grad(-areagx, gamp, gslew * 1000, dt)[0]
+    #gxrep = dirx * trap_grad(-areagx, gamp, gslew * 1000, grt)[0]
 
     # phase-encode trapezoids before/after gx
     # handle even N by changing prewinder
     # k-space lines run from -ny/2 to ny/2-1 in steps of 1/fovy (so is kz)
     areayprew = 1/2 * ny / (gamma * fovy * 1e-3 ) *1e3 # in mT/m*s
 
-    gyprew = diry * trap_grad(areayprew, gamp, gslew  * 1000, dt)[0]
+    gyprew = diry * trap_grad(areayprew, gamp, gslew  * 1000, grt)[0]
     gyprew = np.concatenate((np.zeros((1, gyprew.size % 2)), gyprew), axis=1)
 
     # add rephasers at end of gx and gy readout
     areayrew = -1 * diry * areayprew  # units = G/cm*s
-    gyrep = trap_grad(areayrew, gamp, gslew * 1000, dt)[0]
+    gyrep = trap_grad(areayrew, gamp, gslew * 1000, grt)[0]
 
     ##for 3D
     if is3D:
         # slice direction 3D encode trapezoids
         fovz, nz = fovs[2], matrix[2]
         areazprew = 1/2 * nz / (gamma * fovz * 1e-3 ) *1e3 # in mT/m*s
-        gzprew = dirz * trap_grad(areazprew, gamp, gslew  * 1000, dt)[0]
+        gzprew = dirz * trap_grad(areazprew, gamp, gslew  * 1000, grt)[0]
         gzprew = dirz * np.concatenate((np.zeros((1, gzprew.size % 2)), gzprew), axis=1)
         
         # add rephasers at end of gx and gy readout
         areazrew = -1 * dirz * areazprew  # units = G/cm*s
-        gzrep = trap_grad(areazrew, gamp, gslew * 1000, dt)[0]
+        gzrep = trap_grad(areazrew, gamp, gslew * 1000, grt)[0]
     ##for 3D
 
     ## Prepare dynamic phase encoding
@@ -525,10 +527,11 @@ def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
     if is3D:
         prew_size = max(prew_size, gzprew.size)
         rep_size = max(rep_size, gzrep.size)
-    gxro_startTime = prew_size * 10e-5
-    adc1_startTime = gxro_startTime + adc_start_pts * 10e-5 # 
+    # start times in us
+    gxro_startTime = prew_size * system.grt_us
+    adc1_startTime = gxro_startTime + adc_start_pts * system.grt_us
     # gxrep_startTime = gxro_startTime + ( gxro.size * 10e-5 ) 
-    gyrep_startTime = gxro_startTime + ( gxro.size * 10e-5 ) 
+    gyrep_startTime = gxro_startTime + gxro.size * system.grt_us
 
     block1 = [1, 
               [gxprew[0]/max(gxprew[0], key=abs), 
@@ -575,8 +578,9 @@ def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
     
     blocks = [block1]
 
-    time_before_center = (adc1_startTime * 1e2 + (adc.size/2) *dt * 1e3)
-    time_after_center = gyrep_startTime * 1e2 + rep_size*dt * 1e3 - time_before_center
+    # in ms
+    time_before_center = adc1_startTime / 1e3 + (adc.size/2) * dt * 1e3
+    time_after_center = gyrep_startTime / 1e3 + rep_size*grt * 1e3 - time_before_center
 
     return blocks, time_before_center, time_after_center
 
@@ -587,7 +591,7 @@ def radial(fov, n_spokes, theta, dt, system):
         fov (float): imaging field of view in cm.
         n (int): # of pixels (square). resolution??
         etl (int): echo train length.
-        dt (float): sample time in s.
+        dt (float): ADC dwell time in s.
         system (System): hardware limits, gmax_mTm and slew_mTm_ms.
         offset (int): used for multi-shot EPI goes from 0 to #shots-1
         dirx (int): x direction of EPI -1 left to right, 1 right to left
@@ -606,7 +610,8 @@ def radial(fov, n_spokes, theta, dt, system):
         Adapted fron EPI version. 
     """
     gamp, gslew = system.gmax_mTm, system.slew_mTm_ms
-    s = gslew * dt * 1000
+    grt = system.grt_us / 1e6  # gradient raster time [s]
+    s = gslew * grt * 1000
     scaley = 20 # original value 20
 
 
@@ -619,8 +624,9 @@ def radial(fov, n_spokes, theta, dt, system):
 
     # readout trapezoid
     adc = np.ones((1, n_spokes))
-    ro = g * np.ones((1, n_spokes))  # plateau of readout trapezoid
-    areapd = np.sum(ro) * dt
+    # plateau: whole raster times, covering the ADC
+    ro = g * np.ones((1, int(np.ceil(n_spokes * dt / grt - 1e-6))))
+    areapd = g * n_spokes * dt  # area during the ADC
 
     ramp = np.expand_dims(np.linspace(s, g, int(g / s)), axis=0)
     ro = np.concatenate(
@@ -630,10 +636,10 @@ def radial(fov, n_spokes, theta, dt, system):
 
     # prewinder. make sure res_kpre is even. Handle even N by changing prew.
     if n_spokes % 2 == 0:
-        area = (np.sum(ro) - g) * dt
+        area = (np.sum(ro) - g) * grt
     else:
-        area = np.sum(ro) * dt
-    prew = trap_grad(area / 2, gamp, gslew * 1000, dt)[0]
+        area = np.sum(ro) * grt
+    prew = trap_grad(area / 2, gamp, gslew * 1000, grt)[0]
 
     prew = np.concatenate(
         (np.zeros((1, (prew.size + ramp.size) % 2)), prew), axis=1
@@ -642,7 +648,7 @@ def radial(fov, n_spokes, theta, dt, system):
 
     # add rephasers at end of gx and gy readout
     areagx = area
-    gxrep = trap_grad(-areagx, gamp, gslew * 1000, dt)[0]
+    gxrep = trap_grad(-areagx, gamp, gslew * 1000, grt)[0]
 
     ## Prepare dynamic encoding
     sign = 1
@@ -660,11 +666,12 @@ def radial(fov, n_spokes, theta, dt, system):
     # prepare blocks for mtrk
     gxprew_startTime = 0
     gyprew_startTime = 0
-    gxro_startTime = (prew.size+1) * 10e-5
-    gyro_startTime = (prew.size+1) * 10e-5
-    adc1_startTime = gxro_startTime + (ramp.size + 1) * 10e-5 # 
-    gxrew_startTime = gyro_startTime + (ro.size+1) * 10e-5
-    gyrep_startTime = gyro_startTime + (ro.size+1) * 10e-5
+    # start times in us
+    gxro_startTime = (prew.size+1) * system.grt_us
+    gyro_startTime = (prew.size+1) * system.grt_us
+    adc1_startTime = gxro_startTime + (ramp.size + 1) * system.grt_us
+    gxrew_startTime = gyro_startTime + (ro.size+1) * system.grt_us
+    gyrep_startTime = gyro_startTime + (ro.size+1) * system.grt_us
     # gxrep_startTime = gxro_startTime + ( gxro.size * 10e-5 ) 
 
     block1 = [1, 
@@ -707,18 +714,19 @@ def radial(fov, n_spokes, theta, dt, system):
     
     blocks = [block1]
 
-    time_before_center = (gxro_startTime + (ro.size/2) * dt) * 1e2
+    # NOTE: the second term is 10x too small for a result in ms (kept as before)
+    time_before_center = gxro_startTime / 1e3 + (ro.size/2) * grt * 1e2
 
     return blocks, time_before_center
 
-def spiral_arch(fov, resolution, gts, system):
+def spiral_arch(fov, resolution, grt, system):
     r"""Analytic Archimedean spiral designer. Produces trajectory, gradients,
     and slew rate. Gradient returned has units mT/m.
 
     Args:
         fov (float): imaging field of view in m.
         res (float): resolution, in m.
-        gts (float): sample time in s.
+        grt (float): gradient raster time in s.
         system (System): hardware limits, gmax_mTm and slew_mTm_ms.
 
     Returns:
@@ -753,8 +761,8 @@ def spiral_arch(fov, resolution, gts, system):
     theta_s = 0.5 * beta * ts**2
     theta_s /= lamb + beta / (2 * a_2) * ts ** (4 / 3)
     t_g = np.pi * lam * (theta_max**2 - theta_s**2) / (gam * gamp)
-    n_s = int(np.round(ts / gts))
-    n_g = int(np.round(t_g / gts))
+    n_s = int(np.round(ts / grt))
+    n_g = int(np.round(t_g / grt))
     
     if theta_max > theta_s:
         print(" Spiral trajectory is slewrate limited or amplitude limited")
@@ -762,7 +770,7 @@ def spiral_arch(fov, resolution, gts, system):
         tacq = ts + t_g
 
         t_s = np.linspace(0, ts, n_s)
-        t_g = np.linspace(ts + gts, tacq, n_g)
+        t_g = np.linspace(ts + grt, tacq, n_g)
 
         theta_1 = beta / 2 * t_s**2
         theta_1 /= lamb + beta / (2 * a_2) * t_s ** (4 / 3)
@@ -775,7 +783,7 @@ def spiral_arch(fov, resolution, gts, system):
 
     else:
         tacq = (2*np.pi * fov/3) * np.sqrt(1/(2*gambar*gslew*(fov/resolution)**3))
-        n_t = int(np.round(tacq / gts))
+        n_t = int(np.round(tacq / grt))
         t_s = np.linspace(0, tacq, n_t)
         theta_1 = beta / 2 * t_s**2
         theta_1 /= lamb + beta / (2 * a_2) * t_s ** (4 / 3)
@@ -783,9 +791,9 @@ def spiral_arch(fov, resolution, gts, system):
         k = lam * theta_1 * (np.cos(theta_1) + 1j * np.sin(theta_1)) 
 
     # end of trajectory calculation; prepare outputs
-    g = np.diff(k, 1, axis=0) / (gts * gambar)  # gradient
+    g = np.diff(k, 1, axis=0) / (grt * gambar)  # gradient
     g = np.pad(g, (0, 1), "constant")
-    s = np.diff(g, 1, axis=0) / (gts * 1000)  # slew rate factor
+    s = np.diff(g, 1, axis=0) / (grt * 1000)  # slew rate factor
     s = np.pad(s, (0, 1), "constant")
 
     # change from (real, imag) notation to (Nt, 2) notation
@@ -799,20 +807,20 @@ def spiral_arch(fov, resolution, gts, system):
     gx = spiral_array[0] #[::10]
     gy = spiral_array[1] #[::10]
 
-    print("gx last: ", np.abs(gx[-2] - gx[-1])/gts, "G/cm")
-    print("gy last: ", np.abs(gy[-2] - gy[-1])/gts, "G/cm")
+    print("gx last: ", np.abs(gx[-2] - gx[-1])/grt, "G/cm")
+    print("gy last: ", np.abs(gy[-2] - gy[-1])/grt, "G/cm")
     print(gslew)
-    # if np.abs(gy[-2] - gy[-1])/gts> gslew*1e-1:
+    # if np.abs(gy[-2] - gy[-1])/grt> gslew*1e-1:
     #     print("Warning: gy last gradient is larger than gslew")
     #     print("adding a ramp to gy")
-    #     print(int(np.round((gy[-2] - gy[-1])/(gslew*1e-1*gts))))
+    #     print(int(np.round((gy[-2] - gy[-1])/(gslew*1e-1*grt))))
     #     # removing the last point
     #     gy = gy[:-1]
     #     # adding a ramp
-    #     ramp = np.linspace(gy[-1], 0, int(np.round(gy[-1]/(gslew*1e-1*gts))+1))
+    #     ramp = np.linspace(gy[-1], 0, int(np.round(gy[-1]/(gslew*1e-1*grt))+1))
     #     print("ramp ", ramp/max(gy, key=abs))
     #     gy = np.concatenate((gy, ramp))
-    #     print("new gy last: ", np.abs(gy[-2] - gy[-1])/gts, "G/cm")
+    #     print("new gy last: ", np.abs(gy[-2] - gy[-1])/grt, "G/cm")
 
     gx_startTime = 0
     gy_startTime = 0
@@ -834,10 +842,10 @@ def spiral_arch(fov, resolution, gts, system):
                1,
                adc_startTime]]]
     
-    # duration = gx.size * gts * 1e3 # different from epi, error?
+    # duration = gx.size * grt * 1e3 # different from epi, error?
     # print("Duration: ", duration, "ms")
 
-    # time_before_center = (gx.size/2) * gts * 1e3
+    # time_before_center = (gx.size/2) * grt * 1e3
     time_before_center = 0.0
 
     return blocks, time_before_center, g, k, t, s
@@ -922,7 +930,7 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
         n (int): # of pixels (square). N = etl*nl, where etl = echo-train-len
             and nl = # leaves (shots). nl default 1.
         etl (int): echo train length.
-        dt (float): sample time in s.
+        dt (float): ADC dwell time in s.
         system (System): hardware limits, gmax_mTm and slew_mTm_ms.
         offset (int): used for multi-shot EPI goes from 0 to #shots-1
         dirx (int): x direction of EPI -1 left to right, 1 right to left
@@ -941,7 +949,8 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
         From Antonis Matakos' contrib to Jeff Fessler's IRT.
     """
     gamp, gslew = system.gmax_mTm, system.slew_mTm_ms
-    s = gslew * dt * 1000 
+    grt = system.grt_us / 1e6  # gradient raster time [s]
+    s = gslew * grt * 1000
     scaley = 20 # original value 20
 
 
@@ -955,8 +964,9 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
     # readout trapezoid
     adc = np.ones((1, n))
     # adc = np.ones((1, n+1)) # added 1 to adc to make it even???
-    gxro = g * np.ones((1, n))  # plateau of readout trapezoid
-    areapd = np.sum(gxro) * dt
+    # plateau: whole raster times, covering the ADC
+    gxro = g * np.ones((1, int(np.ceil(n * dt / grt - 1e-6))))
+    areapd = g * n * dt  # area during the ADC
 
     ramp = np.expand_dims(np.linspace(s, g, int(g / s)), axis=0)
     gxro = np.concatenate(
@@ -966,27 +976,27 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
 
     # x prewinder. make sure res_kpre is even. Handle even N by changing prew.
     if n % 2 == 0:
-        area = (np.sum(gxro) - dirx * g) * dt
+        area = (np.sum(gxro) - dirx * g) * grt
     else:
-        area = np.sum(gxro) * dt
-    gxprew = dirx * trap_grad(area / 2, gamp, gslew * 1000, dt)[0]
+        area = np.sum(gxro) * grt
+    gxprew = dirx * trap_grad(area / 2, gamp, gslew * 1000, grt)[0]
 
     gxprew = np.concatenate(
         (np.zeros((1, (gxprew.size + ramp.size) % 2)), gxprew), axis=1
     )
 
     # partial dephaser (one cycle of phase across each voxel)
-    gxpd = -trap_grad(areapd / 2, gamp, gslew * 1000, dt)[0]
+    gxpd = -trap_grad(areapd / 2, gamp, gslew * 1000, grt)[0]
     gxpd = np.concatenate((np.zeros((1, gxpd.size % 2)), gxpd), axis=1)
 
     # phase-encode trapezoids before/after gx
     # handle even N by changing prewinder
     if n % 2 == 0:
-        areayprew = areapd / 2 - offset * g * dt
+        areayprew = areapd / 2 - offset * g * grt
     else:
-        areayprew = (areapd - g * dt) / 2 - offset * g * dt
+        areayprew = (areapd - g * grt) / 2 - offset * g * grt
 
-    gyprew = diry * trap_grad(areayprew, gamp, gslew / scaley * 1000, dt)[0]
+    gyprew = diry * trap_grad(areayprew, gamp, gslew / scaley * 1000, grt)[0]
     gyprew = np.concatenate((np.zeros((1, gyprew.size % 2)), gyprew), axis=1)
 
     lx = gxpd.size
@@ -999,7 +1009,7 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
     # gy readout gradient elements
     # changed readout patterns to create interleaved EPIs
     areagyblip = areapd / etl
-    gyblip = trap_grad(areagyblip, gamp, gslew / scaley * 1000, dt)[0]
+    gyblip = trap_grad(areagyblip, gamp, gslew / scaley * 1000, grt)[0]
     gyro = np.concatenate((np.zeros((1, gxro.size - gyblip.size)), gyblip), axis=1)
     gyro2 = np.expand_dims(np.array([0]), axis=1)
 
@@ -1038,12 +1048,12 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
     gy = np.concatenate((gy, np.zeros((1, gx.size - gy.size))), axis=1)
 
     # add rephasers at end of gx and gy readout
-    areagx = np.sum(gx) * dt
-    gxrep = trap_grad(-areagx, gamp, gslew * 1000, dt)[0]
+    areagx = np.sum(gx) * grt
+    gxrep = trap_grad(-areagx, gamp, gslew * 1000, grt)[0]
     gx = np.concatenate((gx, gxrep), axis=1)
 
-    areagy = np.sum(gy) * dt  # units = G/cm*s
-    gyrep = trap_grad(-areagy, gamp, gslew / scaley * 1000, dt)[0]
+    areagy = np.sum(gy) * grt  # units = G/cm*s
+    gyrep = trap_grad(-areagy, gamp, gslew / scaley * 1000, grt)[0]
     gy = np.concatenate((gy, gyrep), axis=1)
 
     # make sure length of gx and gy are same, and even
@@ -1060,11 +1070,12 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
     gxprew_startTime = 0
     gyprew_startTime = 0
     gxro1_startTime = 0
-    adc1_startTime = (ramp.size + 1) * 10e-5 # 
-    gyblip1_startTime = gxro.size * 10e-5 # size - 1 ???
-    gxro2_startTime = gyblip1_startTime + ( gyblip.size * 10e-5 ) # size - 1 ???
-    adc2_startTime = gxro2_startTime + ( (ramp.size + 1) * 10e-5 ) # size - 1 ???
-    gyblip2_startTime = gxro2_startTime + ( gxro.size * 10e-5 ) # size - 1 ???
+    # start times in us
+    adc1_startTime = (ramp.size + 1) * system.grt_us
+    gyblip1_startTime = gxro.size * system.grt_us # size - 1 ???
+    gxro2_startTime = gyblip1_startTime + gyblip.size * system.grt_us # size - 1 ???
+    adc2_startTime = gxro2_startTime + (ramp.size + 1) * system.grt_us # size - 1 ???
+    gyblip2_startTime = gxro2_startTime + gxro.size * system.grt_us # size - 1 ???
     gxrep_startTime = 0
     gyrep_startTime = 0
 
@@ -1079,7 +1090,8 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
                "phase", 
                max(gyprew[0], key=abs), 
                gyprew_startTime]]
-    block1_duration = gxprew_startTime + max(gxprew.size, gyprew.size) * dt 
+    # NOTE: these durations mix units (us * 1e-5 and s), kept as before
+    block1_duration = gxprew_startTime * 1e-5 + max(gxprew.size, gyprew.size) * grt
     # print("block1_duration: ", block1_duration*1e3)
 
     block2 = [etl/2-1,
@@ -1113,7 +1125,7 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
                "phase", 
                max(gyblip[0], key=abs), 
                gyblip2_startTime]]
-    block2_duration = gyblip2_startTime + gyblip.size * dt
+    block2_duration = gyblip2_startTime * 1e-5 + gyblip.size * grt
     # print("block2_duration: ", block2_duration*1e3)
 
     block3 = [1,
@@ -1142,7 +1154,7 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
                "adc", 
                1,
                adc2_startTime]]
-    block3_duration = gxro2_startTime + gxro.size * dt 
+    block3_duration = gxro2_startTime * 1e-5 + gxro.size * grt
     # print("block3_duration: ", block3_duration*1e3)
 
     block4 = [1,
@@ -1156,7 +1168,7 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
                "phase", 
                max(gyrep[0], key=abs), 
                gyrep_startTime]]
-    block4_duration = gxrep_startTime + max(gxrep.size, gyrep.size) * dt
+    block4_duration = gxrep_startTime * 1e-5 + max(gxrep.size, gyrep.size) * grt
     # print("block4_duration: ", block4_duration*1e3)
     
     # returns **blocks** with the following structure: 
@@ -1183,15 +1195,15 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
     gy = np.concatenate((gy, np.zeros((1, gy.size % 2))), axis=1)
     g = np.concatenate((gx, gy), axis=0)
 
-    sx = np.diff(gx, axis=1) / (dt * 1000)
-    sy = np.diff(gy, axis=1) / (dt * 1000)
+    sx = np.diff(gx, axis=1) / (grt * 1000)
+    sy = np.diff(gy, axis=1) / (grt * 1000)
     s = np.concatenate((sx, sy), axis=0)
 
-    kx = np.cumsum(gx, axis=1) * gamma * dt * 1000
-    ky = np.cumsum(gy, axis=1) * gamma * dt * 1000
+    kx = np.cumsum(gx, axis=1) * gamma * grt * 1000
+    ky = np.cumsum(gy, axis=1) * gamma * grt * 1000
     k = np.concatenate((kx, ky), axis=0)
 
-    t = np.linspace(0, kx.size, kx.size) * dt
+    t = np.linspace(0, kx.size, kx.size) * grt
 
     return blocks, time_before_center
 

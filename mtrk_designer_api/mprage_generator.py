@@ -6,7 +6,7 @@
 
 from SDL_read_write.pydanticSDLHandler import *
 from simpleWaveformGenerator import *
-from ReadoutBlocks.mtrkReadoutBlockGenerator import add_cartesian_readout
+from ReadoutBlocks.mtrkReadoutBlockGenerator import add_cartesian_readout, dwell_time_us
 from mtrkToPulseqConverter import *
 
 import json
@@ -49,8 +49,9 @@ def add_dummy_cycles(sequence_data, dummies):
     dummy_copy("block_pe2_loop", "block_pe2")
     dummy_copy("block_pe1", "block_pe2_loop")
 
-    # counters 1 to 3 are used by the imaging loops
-    dummy_loop = Loop(counter=4, range=dummies,
+    # the blocks use ctr(3), the line counter, which therefore has to be set here
+    # too: the dummies step through the first lines. The pe1 loop restarts it.
+    dummy_loop = Loop(counter=3, range=dummies,
                       steps=[RunBlock(block="block_pe1_dummy")])
     steps = sequence_data.instructions["block_pe1_loop"].steps
     steps.insert(1, dummy_loop)  # after init, before the pe1 loop
@@ -62,6 +63,7 @@ def check_timing(sequence_data):
     The duration of these blocks is set by their mark.
     """
     settings = sequence_data.settings
+    grt_us = sequence_data.system.grt_us
     for block, setting in (("block_GRE", "TE"), ("block_TI", "TI"),
                            ("block_recovery", "TR")):
         steps = sequence_data.instructions[block].steps
@@ -73,12 +75,12 @@ def check_timing(sequence_data):
                       for step in steps if step.action in ("rf", "grad")),
                      default=0)
         if delay < needed:
-            minimum = int(np.ceil((settings.get(setting) + needed - delay) / 10)) * 10
+            minimum = int(np.ceil((settings.get(setting) + needed - delay) / grt_us)) * grt_us
             raise ValueError(f"{setting} = {settings.get(setting)} us is too short, "
                              f"at least {minimum} us is needed")
 
 
-def slab_select_gradient(tbw, rf_us, slab_mm, system, dt_us):
+def slab_select_gradient(tbw, rf_us, slab_mm, system):
     """
     Trapezoid selecting a slab of slab_mm with an RF pulse of duration rf_us and
     time-bandwidth product tbw. The flat top is extended where the ramps are
@@ -92,16 +94,17 @@ def slab_select_gradient(tbw, rf_us, slab_mm, system, dt_us):
     if amp > system.gmax_mTm:
         raise ValueError(f"slab selection needs {amp:.1f} mT/m, "
                          f"more than {system.gmax_mTm}")
-    ramp_pts = max(1, int(np.ceil(amp / system.slew_mTm_ms * 1e3 / dt_us)))
+    grt_us = system.grt_us
+    ramp_pts = max(1, int(np.ceil(amp / system.slew_mTm_ms * 1e3 / grt_us)))
     lead_pts, tail_pts = (
-        max(0, int(np.ceil(time / dt_us)) - (ramp_pts + 1))
+        max(0, int(np.ceil(time / grt_us)) - (ramp_pts + 1))
         for time in (system.rf_dead_time_us, system.rf_ringdown_time_us))
     waveform = np.concatenate((np.linspace(0, 1, ramp_pts + 1),
-                               np.ones(lead_pts + rf_us // dt_us + tail_pts),
+                               np.ones(lead_pts + int(np.ceil(rf_us / grt_us)) + tail_pts),
                                np.linspace(1, 0, ramp_pts + 1)))
-    rf_start = (ramp_pts + 1 + lead_pts) * dt_us  # on the flat top
-    played = np.concatenate(([0], np.cumsum(waveform))) * dt_us
-    until_center = np.interp((rf_start + rf_us/2) / dt_us,
+    rf_start = (ramp_pts + 1 + lead_pts) * grt_us  # on the flat top
+    played = np.concatenate(([0], np.cumsum(waveform))) * grt_us
+    until_center = np.interp((rf_start + rf_us/2) / grt_us,
                              np.arange(len(played)), played)
     return waveform, amp, rf_start, amp * (played[-1] - until_center)
 
@@ -124,6 +127,7 @@ def mprage_generator(
     dummies: int = 2,
     rf_spoil_increment_deg: int = 50,
     slice_oversampling: int = 33,
+    bandwidth_per_pixel: float | None = None,
 ) -> PulseSequence:
     """
     Generates a 3D T1-weighted MPRAGE sequence data object with a slab-selective 180 deg inversion pulse
@@ -154,15 +158,24 @@ def mprage_generator(
     describe the encoded volume.
     A ValueError is raised if TE, TI or TR are too short.
 
+    bandwidth_per_pixel [Hz] sets the ADC dwell time, 1 / (n_x * dwell); it is
+    rounded to what the ADC raster allows. Without it the dwell time is 10 us.
+    Gradients and event times use system.grt_us, the RF pulses system.rf_dt_us.
+
     Returns:
         PulseSequence: The created sequence data object.
     """
     system = System() if system is None else system
 
-    # event times have to lie on the 10 us hardware grid
+    grt_us = system.grt_us    # gradient raster time
+    rf_dt_us = system.rf_dt_us  # time between RF samples
+    # ADC dwell time
+    dt_us = dwell_time_us(bandwidth_per_pixel, n_x, readout_os)
+
+    # event times have to lie on the gradient raster
     for name, value in (("te_us", te_us), ("ti_us", ti_us), ("tr_us", tr_us)):
-        if value % 10 != 0:
-            raise ValueError(f"{name} has to be a multiple of 10 us, got {value}")
+        if value % grt_us != 0:
+            raise ValueError(f"{name} has to be a multiple of {grt_us} us, got {value}")
 
     if n_z % 2 != 0:
         raise ValueError(f"n_z has to be even, got {n_z}")
@@ -170,6 +183,8 @@ def mprage_generator(
         raise ValueError("slice_oversampling cannot be negative")
     if dummies < 0:
         raise ValueError(f"dummies cannot be negative, got {dummies}")
+    if dummies > n_y:
+        raise ValueError(f"dummies cannot be more than n_y = {n_y}, got {dummies}")
     extra_partitions = int(np.ceil(round(n_z * slice_oversampling / 100, 6)))
     extra_partitions += extra_partitions % 2
     n_z_enc = n_z + extra_partitions  # encoded partitions
@@ -229,22 +244,21 @@ def mprage_generator(
     )
 
     # Waveform design constants
-    dt_us = 10  # 10 us time base for arrays and event durations
     gamma = 42.577e6  # Hz/T
 
     # RF waveforms
-    # Preparation RF (180 deg inversion): slab-selective SLR pulse, 20 us samples
+    # Preparation RF (180 deg inversion): slab-selective SLR pulse
     prep_tbw = 6  # time-bandwidth product
     prep_mag, prep_phase = pulse_designer(
-        "slr", [prep_tbw, int(prep_duration_us/20), 0.01, 0.01, "inv", "ls"])
+        "slr", [prep_tbw, int(prep_duration_us/rf_dt_us), 0.01, 0.01, "inv", "ls"])
     prep_interleaved = []
     for i in range(len(prep_mag)):
         prep_interleaved.append(prep_mag[i])
         prep_interleaved.append(prep_phase[i])
-    # Excitation RF (small flip): slab-selective SLR pulse, 20 us samples
+    # Excitation RF (small flip): slab-selective SLR pulse
     exc_tbw = 6
     exc_mag, exc_phase = pulse_designer(
-        "slr", [exc_tbw, int(exc_duration_us/20), 0.01, 0.01, "st", "ls"])
+        "slr", [exc_tbw, int(exc_duration_us/rf_dt_us), 0.01, 0.01, "st", "ls"])
     exc_interleaved = []
     for i in range(len(exc_mag)):
         exc_interleaved.append(exc_mag[i])
@@ -258,26 +272,26 @@ def mprage_generator(
     spoil_gradient_area_y = dephasing / (2 * np.pi * gamma * 1e-6 * (fov_y / n_y)) * 1e3  # mT/m*s
     spoil_gradient_area_z = dephasing / (2 * np.pi * gamma * 1e-6 * (fov_z / n_z)) * 1e3  # mT/m*s
     grad_spoil_x_wf, grad_spoil_x_amp, _, _, _ = ramp_sampled_trap_grad(
-        spoil_gradient_area_x, system.gmax_mTm, system.slew_mTm_ms, dt_us
+        spoil_gradient_area_x, system.gmax_mTm, system.slew_mTm_ms, grt_us
     )
     grad_spoil_y_wf, grad_spoil_y_amp, _, _, _ = ramp_sampled_trap_grad(
-        spoil_gradient_area_y, system.gmax_mTm, system.slew_mTm_ms, dt_us
+        spoil_gradient_area_y, system.gmax_mTm, system.slew_mTm_ms, grt_us
     )
     grad_spoil_z_wf, grad_spoil_z_amp, _, _, _ = ramp_sampled_trap_grad(
-        spoil_gradient_area_z, system.gmax_mTm, system.slew_mTm_ms, dt_us
+        spoil_gradient_area_z, system.gmax_mTm, system.slew_mTm_ms, grt_us
     )
 
     # Slab-selection gradients for the inversion and excitation pulses
-    prep_rf_us = len(prep_mag) * 20
+    prep_rf_us = len(prep_mag) * rf_dt_us
     slab_wf, slab_amp, prep_rf_start, _ = slab_select_gradient(
-        prep_tbw, prep_rf_us, prep_slab_mm, system, dt_us)
+        prep_tbw, prep_rf_us, prep_slab_mm, system)
     prep_center = prep_rf_start + prep_rf_us / 2
-    exc_rf_us = len(exc_mag) * 20
+    exc_rf_us = len(exc_mag) * rf_dt_us
     exc_slab_wf, exc_slab_amp, exc_rf_start, rephase_area = slab_select_gradient(
-        exc_tbw, exc_rf_us, slab_mm, system, dt_us)
+        exc_tbw, exc_rf_us, slab_mm, system)
     exc_center = exc_rf_start + exc_rf_us / 2
     rephase_wf, rephase_amp, _, _, _ = ramp_sampled_trap_grad(
-        rephase_area, system.gmax_mTm, system.slew_mTm_ms, dt_us)
+        rephase_area, system.gmax_mTm, system.slew_mTm_ms, grt_us)
 
     # Arrays section population
     rf_pulse_array = GradientTemplate(
@@ -331,7 +345,7 @@ def mprage_generator(
     # Objects section population
     rf_prep_obj = RfExcitation(
         array="rf_pulse",
-        duration=len(prep_interleaved)/2 * 20,
+        duration=len(prep_interleaved)/2 * rf_dt_us,
         initial_phase=0,
         thickness=prep_slab_mm,
         flipangle=flip_prep_deg,
@@ -340,7 +354,7 @@ def mprage_generator(
 
     rf_excitation = RfExcitation(
         array="rf_exc",
-        duration=len(exc_interleaved)/2 * 20,
+        duration=len(exc_interleaved)/2 * rf_dt_us,
         initial_phase=0,
         thickness=slab_mm,
         flipangle=flip_exc_deg,
@@ -350,7 +364,7 @@ def mprage_generator(
     # Synchronizing with system
     # Object
     ttl_sync = Ttl(
-        duration=10,
+        duration=grt_us,
         event="osc0")
     
     # Event
@@ -361,39 +375,39 @@ def mprage_generator(
     # Object    
     grad_spoil_x_obj = GradientObject(
         array="grad_spoil_x",
-        duration=len(grad_spoil_x_wf[0]) * dt_us,
+        duration=len(grad_spoil_x_wf[0]) * grt_us,
         tail=0,
         amplitude=grad_spoil_x_amp,
     )
     grad_spoil_y_obj = GradientObject(
         array="grad_spoil_y",
-        duration=len(grad_spoil_y_wf[0]) * dt_us,
+        duration=len(grad_spoil_y_wf[0]) * grt_us,
         tail=0,
         amplitude=grad_spoil_y_amp,
     )
     grad_spoil_z_obj = GradientObject(
         array="grad_spoil_z",
-        duration=len(grad_spoil_z_wf[0]) * dt_us,
+        duration=len(grad_spoil_z_wf[0]) * grt_us,
         tail=0,
         amplitude=grad_spoil_z_amp,
     )
 
     grad_slab_prep_obj = GradientObject(
         array="grad_slab_prep",
-        duration=len(slab_wf) * dt_us,
+        duration=len(slab_wf) * grt_us,
         tail=0,
         amplitude=slab_amp,
     )
 
     grad_slab_exc_obj = GradientObject(
         array="grad_slab_exc",
-        duration=len(exc_slab_wf) * dt_us,
+        duration=len(exc_slab_wf) * grt_us,
         tail=0,
         amplitude=exc_slab_amp,
     )
     grad_rephase_exc_obj = GradientObject(
         array="grad_rephase_exc",
-        duration=len(rephase_wf[0]) * dt_us,
+        duration=len(rephase_wf[0]) * grt_us,
         tail=0,
         amplitude=-rephase_amp,
     )
@@ -526,9 +540,9 @@ def mprage_generator(
     )
     slab_prep_event = Grad(axis="slice", object="grad_slab_prep_obj", time=0)
     # Place spoilers after the slab gradient (times are absolute per block)
-    spoil_x_event = Grad(axis="read", object="grad_spoil_x_obj", time=grad_slab_prep_obj.duration + 10)
-    spoil_y_event = Grad(axis="phase", object="grad_spoil_y_obj", time=grad_slab_prep_obj.duration + 10)
-    spoil_z_event = Grad(axis="slice", object="grad_spoil_z_obj", time=grad_slab_prep_obj.duration + 10)
+    spoil_x_event = Grad(axis="read", object="grad_spoil_x_obj", time=grad_slab_prep_obj.duration + grt_us)
+    spoil_y_event = Grad(axis="phase", object="grad_spoil_y_obj", time=grad_slab_prep_obj.duration + grt_us)
+    spoil_z_event = Grad(axis="slice", object="grad_spoil_z_obj", time=grad_slab_prep_obj.duration + grt_us)
 
     equation_ref_ti = EquationRef(type="equation", equation="equation_ti_event")
     # kz = 0 is partition n_z_enc/2, that many inner TRs after the first one
@@ -635,7 +649,7 @@ def mprage_generator(
             "block_spoiler",
             (fov_x*1e3, fov_y*1e3, fov_z_enc*1e3),
             (n_x, n_y, n_z_enc),
-            dt = dt_us * 1e-6,
+            dt_us = dt_us,
             system = system,
         )
 
@@ -658,7 +672,7 @@ def mprage_generator(
     return sequence_data
 
 
-mprage = mprage_generator(n_x=64, n_y=32, n_z=8, fov_mm=(256, 256, 32))
+mprage = mprage_generator(n_x=128, n_y=32, n_z=8, fov_mm=(256, 256, 32), bandwidth_per_pixel=260)
 with open("mprage.mtrk", "w") as sdlFileOut:
     options = jsbeautifier.default_options()
     options.indent_size = 4

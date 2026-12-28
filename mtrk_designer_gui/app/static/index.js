@@ -5,7 +5,9 @@ const system_fields = {
     "slew_mTm_ms": ["#slewSystemInput", system_defaults.slew_mTm_ms],
     "rf_ringdown_time_us": ["#rfRingdownSystemInput", system_defaults.rf_ringdown_time_us],
     "rf_dead_time_us": ["#rfDeadSystemInput", system_defaults.rf_dead_time_us],
-    "adc_dead_time_us": ["#adcDeadSystemInput", system_defaults.adc_dead_time_us]
+    "adc_dead_time_us": ["#adcDeadSystemInput", system_defaults.adc_dead_time_us],
+    "grt_us": ["#grtSystemInput", system_defaults.grt_us],
+    "rf_dt_us": ["#rfDtSystemInput", system_defaults.rf_dt_us]
 }
 
 // Hide the spinner by default
@@ -61,7 +63,10 @@ for (let i=0; i < 128; i++) {
 for (let i=0; i < rf_array.length; i++) {
     if (i % 2 == 1) rf_phase_array.push(rf_array[i]);
 }
-const step_size = 100;
+// plotted samples per ms: one per gradient raster time (see update_time_grids)
+let step_size = 1000 / system_defaults.grt_us;
+// time between RF samples in ms
+let rf_sample_time = system_defaults.rf_dt_us / 1000;
 
 const block_colors = ["#cf7856", "#978eff", "#5343ff", "#ff0065", "#77b6df", "#457480", "#ba029c", "#31e658", "#ff7f50", "#9be5cc", "#facade", "#fab1ed", "#deface", "#c0ffee", "#beaded", "#a3b899", "#ffaa51", "#216c5c"]
 var block_color_counter = 0;
@@ -546,7 +551,7 @@ $(document).ready(function() {
 
         let multiplier = 1;
         if (object_to_type[dragged.id] == "rf") {
-            multiplier = 2;
+            multiplier = rf_sample_time * step_size;
         }
         let x_data = []
         for (let i=0; i<dragged_array.length; i+=1) {
@@ -1091,6 +1096,7 @@ $(document).ready(function() {
 
     load_system_configurations(read_system_configurations());
     $("#gmaxSystemInput, #slewSystemInput").change(update_waveform_limits);
+    $("#grtSystemInput, #rfDtSystemInput").change(update_time_grids);
 
     $("#settings_modal_close_btn").click(function(){
         $('#settingsModal').modal('toggle');
@@ -2144,6 +2150,16 @@ function load_system_configurations(system) {
         $(input).val(system && key in system ? system[key] : fallback);
     }
     update_waveform_limits();
+    update_time_grids();
+}
+
+// Plots and the waveform designer follow the time grids of the system.
+// Traces already plotted are not redrawn.
+function update_time_grids() {
+    let system = read_system_configurations();
+    step_size = 1000 / system["grt_us"];
+    rf_sample_time = system["rf_dt_us"] / 1000;
+    $('#grt').val(system["grt_us"] / 1e6);
 }
 
 // The waveform designer starts from the limits of the system
@@ -2432,7 +2448,7 @@ function change_block_box_end_time(plot, trace_number, ending_point) {
 
 // time between the samples of an RF box in ms
 function rf_sample_step(samples, rf_duration) {
-    return rf_duration > 0 ? rf_duration / samples : 2 / step_size;
+    return rf_duration > 0 ? rf_duration / samples : rf_sample_time;
 }
 
 function change_box_array(plot, trace_number, starting_point, new_array, rf_duration) {
@@ -2470,9 +2486,10 @@ function update_adc_trace_duration(plot, trace_number, starting_point, new_durat
 
     let x_data = [];
     let y_data = [];
-    for (let i=0; i<=new_duration*step_size; i+=1) {
+    let last = Math.round(new_duration*step_size);
+    for (let i=0; i<=last; i+=1) {
         x_data.push(starting_point+(i/step_size));
-        if (i==0 || i==(new_duration*step_size)) y_data.push(0);
+        if (i==0 || i==last) y_data.push(0);
         else y_data.push(0.8);
     }
 
@@ -4382,7 +4399,7 @@ class Box {
 
         // Add default values according to box type.
         if (type == "rf") {
-            this.rf_duration = 2.560;
+            this.rf_duration = 128 * rf_sample_time;
             this.init_phase = 0;
             this.thickness = 5;
             this.flip_angle = 15;

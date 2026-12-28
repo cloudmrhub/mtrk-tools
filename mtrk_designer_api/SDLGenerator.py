@@ -145,7 +145,7 @@ gradPhaseEncode = GradientObject(duration = 230, array = "grad_220_10_220",
 gradientList = [gradSliceSelect, gradSliceRefocus, gradReadDephase, 
                 gradReadReadout, gradPhaseEncode]
 adcReadout = AdcReadout(duration = 3840, samples = 128, dwelltime = 30000)
-ttl = Ttl(duration = 10, event = "osc0")
+ttl = Ttl(duration = systemInit.grt_us, event = "osc0")
 
 ### Defining gradient waveforms using arrays and equations
 rfPulseArray = GradientTemplate(encoding = "text", type = "complex_float", 

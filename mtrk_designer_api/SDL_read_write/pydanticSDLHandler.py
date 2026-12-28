@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Union
 from typing_extensions import Literal, Any 
-from pydantic import BaseModel, SerializeAsAny, Extra, root_validator, field_validator
+from pydantic import BaseModel, Field, SerializeAsAny, Extra, root_validator, field_validator
 
 ### file section
 class File(BaseModel):
@@ -67,6 +67,9 @@ class System(BaseModel): # default is a Siemens Skyra
     rf_ringdown_time_us: Union[int, float] = 20
     rf_dead_time_us: Union[int, float] = 100
     adc_dead_time_us: Union[int, float] = 10
+    # time grids of the hardware; event times and durations are integers in us
+    grt_us: int = Field(10, gt=0)    # gradient raster time [us]
+    rf_dt_us: int = Field(20, gt=0)  # time between RF samples [us]
 
     class Config:
         extra = Extra.forbid  # a misspelled limit must not be ignored

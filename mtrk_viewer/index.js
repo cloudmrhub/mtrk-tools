@@ -60,8 +60,8 @@ function plot_sequence(data) {
         visited_blocks[block_name] = true;
     }
 
-    // Step size - Siemens
-    const step_size = 10;
+    // gradient raster time [us]; 10 us for files which do not state it
+    const step_size = (data["system"] && data["system"]["grt_us"]) || 10;
 
     // storing the objects
     const objects = data["objects"];

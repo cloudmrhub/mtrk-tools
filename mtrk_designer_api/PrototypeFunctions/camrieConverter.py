@@ -5,411 +5,188 @@
 ################################################################################  
 
 from SDL_read_write.pydanticSDLHandler import *
+from mtrkToPulseqConverter import SequenceWalker
 import numpy as np
-from typing import List
 import matplotlib.pyplot as plt
 import struct
-import math
-from struct import pack, unpack
-import io
+from struct import pack
 
-def camrieConverter(sequence_data):
+RF_MAX_AMPLITUDE = 10.996  # In Volts, extracted from IDEA
+AXES = ("rfMagn", "rfPhase", "x", "y", "z", "adc")
+GRADIENT_AXES = {"read": "x", "phase": "y", "slice": "z"}
+
+
+class CamrieWalker(SequenceWalker):
+    """
+    Plays the instructions as the Pulseq converter does (loops to any depth,
+    counters, equations), and samples the events of each table on the gradient
+    raster.
+    """
+
+    def __init__(self, sequence_data):
+        super().__init__(sequence_data, seq=None, event_opts=None)
+        self.grt_us = sequence_data.system.grt_us
+        self.pieces = {axis: [] for axis in AXES}
+        self.first_table = None  # samples of the first table with events
+
+    def submit(self):
+        """
+        Appends the events of the current table to the timeline. The table ends
+        with its last event or with its mark, whichever is later.
+        """
+        if not self.table:
+            return
+        grt = self.grt_us
+        events = []  # (step, object, start [us])
+        end = 0
+        for step in self.table:
+            start = self.value(step.time)
+            if step.action in ("rf", "grad", "adc"):
+                obj = self.sequence_data.objects[step.object]
+                duration = obj.duration
+                if step.action == "grad":
+                    # the array can be one sample longer than the duration
+                    duration = len(self.sequence_data.arrays[obj.array].data) * grt
+                events.append((step, obj, start))
+                end = max(end, start + duration)
+            elif step.action == "mark":
+                end = max(end, start)
+        self.table = []
+
+        size = int(np.ceil(end / grt - 1e-6))
+        samples = {axis: np.zeros(size, dtype=np.float32) for axis in AXES}
+        used = {axis: np.zeros(size, dtype=bool) for axis in "xyz"}
+        time = np.arange(size) * grt
+        for step, obj, start in events:
+            first = int(start / grt + 1e-6)
+            if step.action == "adc":
+                samples["adc"][first:first + int(obj.duration / grt)] = 1
+                continue
+            data = np.array(self.sequence_data.arrays[obj.array].data, dtype=float)
+            if step.action == "rf":
+                # TO DO modulate rf pulse amplitude according to flip angle
+                # the array holds (magnitude, phase) pairs
+                magnitude, phase = data[0::2] * RF_MAX_AMPLITUDE, data[1::2]
+                dwell = obj.duration / len(magnitude)
+                rfTime = start + np.arange(-1, len(magnitude) + 1) * dwell
+                inside = (time > rfTime[0]) & (time < rfTime[-1])
+                for axis, values in (("rfMagn", magnitude), ("rfPhase", phase)):
+                    samples[axis][inside] = np.interp(
+                            time[inside], rfTime, np.concatenate(([0], values, [0])))
+                continue
+            amplitude = obj.amplitude
+            modifier = getattr(step, "amplitude", None)
+            if modifier == "flip":
+                amplitude = -amplitude
+            elif modifier is not None:
+                amplitude = self.value(modifier)  # an equation, in mT/m
+            axis = GRADIENT_AXES[step.axis]
+            span = slice(first, first + len(data))
+            if used[axis][span].any():
+                raise ValueError(f"gradients overlap on the {step.axis} axis")
+            used[axis][span] = True
+            samples[axis][span] = amplitude * data
+
+        for axis in AXES:
+            self.pieces[axis].append(samples[axis])
+        if self.first_table is None and events:
+            self.first_table = samples
+
+    def timing(self):
+        """
+        The whole sequence: [rfMagn, rfPhase, x, y, z, adc, time].
+        """
+        axes = [np.concatenate(self.pieces[axis]) for axis in AXES]
+        return axes + [np.arange(len(axes[0])) * self.grt_us]
+
+
+def camrieConverter(sequence_data, plot=True):
     """
     Converts sequence data to the desired format using the CAMRIE conversion process.
 
     Args:
-        sequence_data (str): The input sequence data in SDL format.
+        sequence_data (PulseSequence): The input sequence data in SDL format.
+        plot (bool): Whether to show the first TR and the whole chronogram.
 
     Returns:
         None
     """
-    ### Retrieving useful data from SDL format
-    firstRawData = extractDataFromSDL(sequence_data)
-    sortedLoopRanges, sortedLoopBlocks = generateLoopStructure(firstRawData)
+    walker = CamrieWalker(sequence_data)
+    walker.run()
+    sequenceTiming = walker.timing()
 
-    ### Plotting first sequence TR
-    firstFormattedTRData = formattingTR(firstRawData)
-    plotTR(firstFormattedTRData)
+    if plot:
+        ### Plotting first sequence TR
+        plotTR(walker.first_table, walker.grt_us)
 
-    ### Generating the full sequence timing
-    sequenceTiming = generateSequenceTiming(sequence_data, sortedLoopRanges, 
-                                            sortedLoopBlocks)
-
-    ### Plotting whole sequence chronogram
-    plotChronogram(sequenceTiming)
+        ### Plotting whole sequence chronogram
+        plotChronogram(sequenceTiming)
 
     ### Converting to PSUdoMRI format
-    convertToPsudomri(sequenceTiming)
-    
+    convertToPsudomri(sequenceTiming, walker.grt_us)
 
-def extractDataFromSDL(sequence_data, counter = 0):
-    """
-    Extracts useful data from SDL format.
 
-    Args:
-        sequence_data (SequenceData): The SDL sequence data.
-        counter (int, optional): The counter value. Defaults to 0.
-
-    Returns:
-        list: A list containing the extracted data:
-            - loopCounters (list): The loop counters.
-            - loopRanges (list): The loop ranges.
-            - loopBlocks (list): The loop blocks.
-            - repetitionTimes (list): The repetition times.
-            - gradAxis (list): The gradient axes.
-            - gradStartTimes (list): The gradient start times.
-            - gradArrays (list): The gradient arrays.
-            - rfStartTimes (list): The RF start times.
-            - rfMagnArrays (list): The RF magnitude arrays.
-            - rfPhaseArrays (list): The RF phase arrays.
-            - adcStartTimes (list): The ADC start times.
-            - adcArrays (list): The ADC arrays.
-    """
-    loopCounters = []
-    loopRanges = []
-    loopBlocks = []
-    gradAxis = []
-    gradArrays = []
-    gradStartTimes = []
-    rfMagnArrays = []
-    rfPhaseArrays = []
-    rfStartTimes = []
-    adcArrays = []
-    adcStartTimes = []
-    repetitionTimes = []
-    # TO DO handle RF and ADC added phases
-    
-    for instruction in sequence_data.instructions:
-        for stepIndex in range(0, 
-        len(sequence_data.instructions[instruction].steps)):
-            match sequence_data.instructions[instruction].steps[stepIndex].action:
-                case "loop":
-                    loopCounters.append(sequence_data.instructions[instruction].steps[stepIndex].counter)
-                    loopRanges.append(sequence_data.instructions[instruction].steps[stepIndex].range)
-                    # TO DO: generalize for any number of steps
-                    loopBlocks.append(sequence_data.instructions[instruction].steps[stepIndex].steps[0].block)
-                case "grad":
-                    gradAxis.append(sequence_data.instructions[instruction].steps[stepIndex].axis)
-                    gradObject = sequence_data.instructions[instruction].steps[stepIndex].object
-                    gradArrayName = sequence_data.objects[gradObject].array
-                    gradArrayAmplitudeOption = "none"
-                    if 'amplitude' in dict(sequence_data.instructions[instruction].steps[stepIndex]):
-                        gradArrayAmplitudeOption = sequence_data.instructions[instruction].steps[stepIndex].amplitude
-                    else:
-                        pass
-                    gradNormalizedArray = sequence_data.arrays[gradArrayName].data
-                    gradAmplitude = [sequence_data.objects[gradObject].amplitude]*len(gradNormalizedArray)
-                    mulitplicator = [1]*len(gradNormalizedArray)
-                    if(gradArrayAmplitudeOption == "flip"): 
-                        mulitplicator = [-1]*len(gradNormalizedArray)
-                    elif(('type', 'equation') in list(gradArrayAmplitudeOption)): 
-                        gradEquationName = dict(gradArrayAmplitudeOption)['equation']
-                        gradEquationString = dict(sequence_data.equations[gradEquationName])['equation']
-                        mulitplicator = [eval(gradEquationString.replace("ctr(1)", str(counter)))]*len(gradNormalizedArray)
-                    else:
-                        pass
-                    gradArray = []
-                    for gradArrayIndex in range(0, len(gradNormalizedArray)):
-                        gradArray.append(mulitplicator[gradArrayIndex]*gradNormalizedArray[gradArrayIndex]*gradAmplitude[gradArrayIndex])
-                    gradArrays.append(gradArray)
-                    gradStartTimes.append(sequence_data.instructions[instruction].steps[stepIndex].time)
-                case "rf":
-                    # TO DO modulate rf pulse amplitude according to flip angle
-                    rfMaxAmplitude = 10.996 # In Volts, extracted from IDEA
-                    rfObject = sequence_data.instructions[instruction].steps[stepIndex].object
-                    rfArrayName = sequence_data.objects[rfObject].array
-                    rfArray = sequence_data.arrays[rfArrayName].data
-                    rfMagnArray = []
-                    rfPhaseArray = []
-                    for rfIndex in range(0, len(rfArray)):
-                        if rfIndex%2==0:
-                            rfMagnArray.append(rfArray[rfIndex])
-                        else:
-                            rfPhaseArray.append(rfArray[rfIndex])
-                    rfMagnArrrayWithAmplitude = list(np.array(rfMagnArray, dtype=float)*rfMaxAmplitude)
-                    rfMagnArrays.append(rfMagnArrrayWithAmplitude)
-                    rfPhaseArrays.append(rfPhaseArray)
-                    rfStartTimes.append(sequence_data.instructions[instruction].steps[stepIndex].time)
-                case "adc":
-                    adcObject = sequence_data.instructions[instruction].steps[stepIndex].object
-                    adcDuration = sequence_data.objects[adcObject].duration
-                    adcArrays.append([1]*int(adcDuration/10))
-                    adcStartTimes.append(sequence_data.instructions[instruction].steps[stepIndex].time)
-                case "mark":
-                    repetitionTimes.append(sequence_data.instructions[instruction].steps[stepIndex].time)
-                case _: 
-                    pass
-    
-    return [loopCounters, loopRanges, loopBlocks, repetitionTimes, gradAxis, 
-            gradStartTimes, gradArrays, rfStartTimes, rfMagnArrays, 
-            rfPhaseArrays, adcStartTimes, adcArrays]
-
-def formattingTR(rawData):
-    """
-    Formats the raw data into separate axes and applies interpolation to achieve a 10us raster time.
-
-    Args:
-        rawData (list): The raw data to be formatted.
-
-    Returns:
-        tuple: A tuple containing the following formatted data:
-            - repetitionTimes (list): The repetition times.
-            - rfSampledMagnAxisTR (list): The sampled RF magnitude axis with a 10us raster time.
-            - rfSampledPhaseAxisTR (list): The sampled RF phase axis with a 10us raster time.
-            - zAxisTR (list): The z-axis gradients with a 10us raster time.
-            - yAxisTR (list): The y-axis gradients with a 10us raster time.
-            - xAxisTR (list): The x-axis gradients with a 10us raster time.
-            - adcAxisTR (list): The ADC axis with a 10us raster time.
-    """
-    loopCounters, loopRanges, loopBlocks, repetitionTimes, gradAxis, \
-    gradStartTimes, gradArrays, rfStartTimes, rfMagnArrays, \
-    rfPhaseArrays, adcStartTimes, adcArrays = decodeRawData(rawData)
-
-    ### Separating each axis and formatting the data on a 10us raster time
-    xGradientsArrays = []
-    yGradientsArrays = []
-    zGradientsArrays = []
-    xGradientStartTimes = []
-    yGradientStartTimes = []
-    zGradientStartTimes = []
-    for gradIndex in range(0, len(gradAxis)):
-        if gradAxis[gradIndex] == 'read':
-            xGradientStartTimes.append(gradStartTimes[gradIndex])
-            xGradientsArrays.append(gradArrays[gradIndex])
-        elif gradAxis[gradIndex] == 'phase':
-            yGradientStartTimes.append(gradStartTimes[gradIndex])
-            yGradientsArrays.append(gradArrays[gradIndex])
-        elif gradAxis[gradIndex] == 'slice':
-            zGradientStartTimes.append(gradStartTimes[gradIndex])
-            zGradientsArrays.append(gradArrays[gradIndex])
-        else:
-            print("Wrong axis name: " + str(gradAxis[gradIndex]))
-
-    xAxisTR = [0.0]*(int(repetitionTimes[0]/10)) # Gradient raster time 10 us
-    for xstartTimeIndex in range(0, len(xGradientStartTimes)):
-        for modifyIndex in range(int(xGradientStartTimes[xstartTimeIndex]/10), int(xGradientStartTimes[xstartTimeIndex]/10)+len(xGradientsArrays[xstartTimeIndex])):
-            xAxisTR[modifyIndex] = xGradientsArrays[xstartTimeIndex][modifyIndex - int(xGradientStartTimes[xstartTimeIndex]/10)]
-
-    yAxisTR = [0.0]*(int(repetitionTimes[0]/10)) # Gradient raster time 10 us
-    for ystartTimeIndex in range(0, len(yGradientStartTimes)):
-        for modifyIndex in range(int(yGradientStartTimes[ystartTimeIndex]/10), int(yGradientStartTimes[ystartTimeIndex]/10)+len(yGradientsArrays[ystartTimeIndex])):
-            yAxisTR[modifyIndex] = yGradientsArrays[ystartTimeIndex][modifyIndex - int(yGradientStartTimes[ystartTimeIndex]/10)]
-
-    zAxisTR = [0.0]*(int(repetitionTimes[0]/10)) # Gradient raster time 10 us
-    for zstartTimeIndex in range(0, len(zGradientStartTimes)):
-        for modifyIndex in range(int(zGradientStartTimes[zstartTimeIndex]/10), int(zGradientStartTimes[zstartTimeIndex]/10)+len(zGradientsArrays[zstartTimeIndex])):
-            zAxisTR[modifyIndex] = zGradientsArrays[zstartTimeIndex][modifyIndex - int(zGradientStartTimes[zstartTimeIndex]/10)]
-    
-    rfMagnAxisTR = [0.0]*(int(repetitionTimes[0]/20)) # RF raster time 20 us
-    rfPhaseAxisTR = [0.0]*(int(repetitionTimes[0]/20)) # RF raster time 20 us
-    for rfstartTimeIndex in range(0, len(rfStartTimes)):
-        for modifyIndex in range(int(rfStartTimes[rfstartTimeIndex]/10), int(rfStartTimes[rfstartTimeIndex]/10)+len(rfMagnArrays[rfstartTimeIndex])):
-            rfMagnAxisTR[modifyIndex] = rfMagnArrays[rfstartTimeIndex][modifyIndex - int(rfStartTimes[rfstartTimeIndex]/10)]
-            rfPhaseAxisTR[modifyIndex] = rfPhaseArrays[rfstartTimeIndex][modifyIndex - int(rfStartTimes[rfstartTimeIndex]/10)]
-
-    # interpolating points to go from the 20us sampled RF pulse to a 10us sampled RF pulse
-    rfTimeSampling = np.arange(0, repetitionTimes[0], 20)
-    rfSampledMagnAxisTR = list(np.arange(0.0, repetitionTimes[0], 10))
-    rfSampledPhaseAxisTR = list(np.arange(0.0, repetitionTimes[0], 10))
-    for rfSampledIndex in range(0, len(rfSampledMagnAxisTR)):
-        if rfSampledIndex%2 == 0:
-            rfSampledMagnAxisTR[rfSampledIndex] = rfMagnAxisTR[int(rfSampledIndex/2)]
-            rfSampledPhaseAxisTR[rfSampledIndex] = rfPhaseAxisTR[int(rfSampledIndex/2)]
-        else:
-            rfSampledMagnAxisTR[rfSampledIndex] = np.interp(rfSampledIndex*10, rfTimeSampling, rfMagnAxisTR)
-            rfSampledPhaseAxisTR[rfSampledIndex] = np.interp(rfSampledIndex*10, rfTimeSampling, rfPhaseAxisTR)
-
-    adcAxisTR = [0.0]*(int(repetitionTimes[0]/10)) # ADC raster time 10 us
-    for adcstartTimeIndex in range(0, len(adcStartTimes)):
-        for modifyIndex in range(int(adcStartTimes[adcstartTimeIndex]/10), int(adcStartTimes[adcstartTimeIndex]/10)+len(adcArrays[adcstartTimeIndex])):
-            adcAxisTR[modifyIndex] = adcArrays[adcstartTimeIndex][modifyIndex - int(adcStartTimes[adcstartTimeIndex]/10)]      
-    return repetitionTimes, rfSampledMagnAxisTR, rfSampledPhaseAxisTR, zAxisTR, yAxisTR, xAxisTR, adcAxisTR
-
-def plotTR(formattedTRData):
-    """
-    Plots the TR (repetition time) data.
-
-    Parameters:
-    - formattedTRData: The formatted TR data.
-
-    Returns:
-    None
-    """
-    repetitionTimes, rfSampledMagnAxisTR, rfSampledPhaseAxisTR, zAxisTR, yAxisTR, \
-    xAxisTR, adcAxisTR = decodeFormattedTRData(formattedTRData)
-    
+def plotAxes(time, rfMagn, rfPhase, x, y, z, adc):
     fig, axis = plt.subplots(6, 1)
-    axis[0].plot(np.arange(0, repetitionTimes[0], 10), rfSampledMagnAxisTR)
-    axis[0].set_xlabel('RF Magnitude')
-    axis[1].plot(np.arange(0, repetitionTimes[0], 10), rfSampledPhaseAxisTR)
-    axis[1].set_xlabel('RF Phase')
-    axis[2].plot(np.arange(0, repetitionTimes[0], 10), zAxisTR)
-    axis[2].set_xlabel('Slice Selection (z)')
-    axis[3].plot(np.arange(0, repetitionTimes[0], 10), yAxisTR)
-    axis[3].set_xlabel('Phase Encoding (y)')
-    axis[4].plot(np.arange(0, repetitionTimes[0], 10), xAxisTR)
-    axis[4].set_xlabel('Readout (x)')
-    axis[5].plot(np.arange(0, repetitionTimes[0], 10), adcAxisTR)
-    axis[5].set_xlabel('ADC')
+    for ax, data, label in zip(axis, (rfMagn, rfPhase, z, y, x, adc),
+            ('RF Magnitude', 'RF Phase', 'Slice Selection (z)',
+             'Phase Encoding (y)', 'Readout (x)', 'ADC')):
+        ax.plot(time, data)
+        ax.set_xlabel(label)
     plt.show()
 
-def generateLoopStructure(rawData):
+
+def plotTR(samples, grt_us):
     """
-    Generates the loop structure based on the provided raw data.
-
-    Args:
-        rawData (list): The raw data to be processed.
-
-    Returns:
-        tuple: A tuple containing the sorted loop ranges and sorted loop blocks.
+    Plots the samples of one TR, as a dictionary with one array per axis.
     """
-    loopCounters, loopRanges, loopBlocks, repetitionTimes, gradAxis, \
-    gradStartTimes, gradArrays, rfStartTimes, rfMagnArrays, \
-    rfPhaseArrays, adcStartTimes, adcArrays = decodeRawData(rawData)
+    plotAxes(np.arange(len(samples["adc"])) * grt_us,
+             *(samples[axis] for axis in AXES))
 
-    ### Handling counters for looping
-    # sorting indexes
-    # sortedLoopCounters = sorted(loopCounters)
-    sortedLoopRanges = [x for _, x in sorted(zip(loopCounters, loopRanges))]
-    sortedLoopBlocks = [x for _, x in sorted(zip(loopCounters, loopBlocks))]
-    
-    return sortedLoopRanges, sortedLoopBlocks
-
-def generateSequenceTiming(sequence_data, sortedLoopRanges, sortedLoopBlocks):
-    """
-    Generate sequence timing based on the given sequence data, sorted loop ranges, and sorted loop blocks.
-
-    Args:
-        sequence_data (list): The sequence data.
-        sortedLoopRanges (list): The sorted loop ranges.
-        sortedLoopBlocks (list): The sorted loop blocks.
-
-    Returns:
-        list: A list containing the following timing data:
-            - rfMagnAxis: The RF magnitude axis.
-            - rfPhaseAxis: The RF phase axis.
-            - xAxis: The X axis.
-            - yAxis: The Y axis.
-            - zAxis: The Z axis.
-            - adcAxis: The ADC axis.
-            - timeAxis: The time axis.
-    """
-    rfMagnAxis = []
-    rfPhaseAxis = []
-    xAxis = []
-    yAxis = []
-    zAxis = []
-    adcAxis = []
-    timeAxis = []
-    for loopIndex in range(0, len(sortedLoopRanges)):
-        for counter in range(0, sortedLoopRanges[loopIndex]):
-            print(sortedLoopBlocks[loopIndex] + " iteration " + str(counter))
-            if(sortedLoopBlocks[loopIndex] == "block_TR"):
-                ### Separating each axis and formatting the data on a 10us raster time
-                rawData = extractDataFromSDL(sequence_data, counter = counter)
-                formattedTRData = formattingTR(rawData)
-                repetitionTimes, rfSampledMagnAxisTR, rfSampledPhaseAxisTR, zAxisTR, yAxisTR, \
-                xAxisTR, adcAxisTR = decodeFormattedTRData(formattedTRData)
-                rfMagnAxis += rfSampledMagnAxisTR
-                rfPhaseAxis += rfSampledPhaseAxisTR
-                xAxis += xAxisTR
-                yAxis += yAxisTR
-                zAxis += zAxisTR
-                adcAxis += adcAxisTR
-            elif(sortedLoopBlocks[loopIndex] == "block_phaseEncoding"):
-                if(counter != 0):
-                    rfMagnAxis += rfMagnAxis
-                    rfPhaseAxis += rfPhaseAxis
-                    xAxis += xAxis
-                    yAxis += yAxis
-                    zAxis += zAxis
-                    adcAxis += adcAxis
-                else:
-                    pass
-            else:
-                print("Block name " + sortedLoopBlocks[loopIndex] + " not recognized.")
-    
-    refLength = len(xAxis)
-    if(len(rfMagnAxis) == refLength and len(rfPhaseAxis) == refLength and \
-       len(yAxis) == refLength and len(zAxis) == refLength and len(adcAxis) == \
-       refLength):
-        timeAxis = np.arange(0, refLength * 10, 10)
-    else:
-        print("Mismatch between axis lengths.")
-
-    return [rfMagnAxis, rfPhaseAxis, xAxis, yAxis, zAxis, adcAxis, timeAxis]
 
 def plotChronogram(sequenceTiming):
     """
     Plots the chronogram for the given sequence timing.
 
     Parameters:
-    sequenceTiming (list): A list containing the sequence timing information.
-
-    Returns:
-    None
+    sequenceTiming (list): [rfMagn, rfPhase, x, y, z, adc, time].
     """
-    rfMagnAxis, rfPhaseAxis, xAxis, yAxis, zAxis, adcAxis, timeAxis = \
-    decodeSequenceTiming(sequenceTiming)
+    plotAxes(sequenceTiming[-1], *sequenceTiming[:-1])
 
-    fig, axis = plt.subplots(6, 1)
-    axis[0].plot(timeAxis, rfMagnAxis)
-    axis[0].set_xlabel('RF Magnitude')
-    axis[1].plot(timeAxis, rfPhaseAxis)
-    axis[1].set_xlabel('RF Phase')
-    axis[2].plot(timeAxis, zAxis)
-    axis[2].set_xlabel('Slice Selection (z)')
-    axis[3].plot(timeAxis, yAxis)
-    axis[3].set_xlabel('Phase Encoding (y)')
-    axis[4].plot(timeAxis, xAxis)
-    axis[4].set_xlabel('Readout (x)')
-    axis[5].plot(timeAxis, adcAxis)
-    axis[5].set_xlabel('ADC')
-    plt.show()
 
-def convertToPsudomri(sequenceTiming):
+def convertToPsudomri(sequenceTiming, grt_us):
     """
     Converts sequence timing data to Psudomri format.
 
     Args:
-        sequenceTiming (list): List of sequence timing data.
+        sequenceTiming (list): [rfMagn, rfPhase, x, y, z, adc, time].
+        grt_us (int): Gradient raster time [us].
 
     Returns:
         None
     """
-    rfMagnAxis, rfPhaseAxis, xAxis, yAxis, zAxis, adcAxis, timeAxis = \
-    decodeSequenceTiming(sequenceTiming)
+    rfMagnAxis, rfPhaseAxis, xAxis, yAxis, zAxis, adcAxis, timeAxis = sequenceTiming
 
     ### Header data
     totalNumberOfData = len(timeAxis) # TO DO: Is it exact?
     nbOfTransmitCoils = 1 # TO DO: Extract info from SDL?
     numberOfReceiveCoils = 1 # TO DO: Extract info from SDL?
 
-    ### Time data
-    time = timeAxis
-
     ### Sequence data
     receiverEvents = generateAxisHeader(adcAxis) # For now, we do not flag end of TR and crushing
-    realRf = [0.0]*len(rfMagnAxis)
-    imaginaryRf =  [0.0]*len(rfMagnAxis)
-    for rfValueCounter in range(0, len(rfMagnAxis)):
-        realRf[rfValueCounter] = rfMagnAxis[rfValueCounter]*math.cos(rfPhaseAxis[rfValueCounter])
-        imaginaryRf[rfValueCounter] = rfMagnAxis[rfValueCounter]*math.sin(rfPhaseAxis[rfValueCounter])
-    rfOffset = [0]*len(rfMagnAxis) # TO DO???
     # For each time step, RF should provide real, imaginary, and offset parts
-    combinedRf = []
-    for rfCounter in range(0, len(realRf)):
-        combinedRf += [realRf[rfCounter], imaginaryRf[rfCounter], rfOffset[rfCounter]]
-    # combinedRf = generateAxisHeader(combinedRf)
-    xGradient = generateAxisHeader(xAxis)
-    yGradient = generateAxisHeader(yAxis)
-    zGradient = generateAxisHeader(zAxis)
+    combinedRf = np.zeros((len(rfMagnAxis), 3), dtype=np.float32)
+    combinedRf[:, 0] = rfMagnAxis * np.cos(rfPhaseAxis)
+    combinedRf[:, 1] = rfMagnAxis * np.sin(rfPhaseAxis)
+    # TO DO: the offset (third column) stays zero
 
     dataToDump = [totalNumberOfData, nbOfTransmitCoils, numberOfReceiveCoils, 
-                  len(time), 1, [0.01] * len(time), 
+                  len(timeAxis), 1, 
+                  np.full(len(timeAxis), grt_us / 1000, dtype=np.float32), 
                   receiverEvents, 
-                  int(len(combinedRf)/3), 1, combinedRf, xGradient, 
-                  yGradient, zGradient]
+                  len(combinedRf), 1, combinedRf.ravel(), 
+                  generateAxisHeader(xAxis), generateAxisHeader(yAxis), 
+                  generateAxisHeader(zAxis)]
     dumpToTextFile(dataToDump)
     dumpToBinaryFile(dataToDump)
 
@@ -426,11 +203,11 @@ def dumpToTextFile(dataToDump):
     ### Dumping in text file
     with open('Sequence.txt', 'w') as textSequenceFile:
         for data in dataToDump:
-            if type(data) == int:
-                textSequenceFile.write(str(data) + '\n')
-            else:
-                for value in data:
-                   textSequenceFile.write(str(value) + '\n')
+            values = np.atleast_1d(data)
+            for first in range(0, len(values), 100000):
+                # str of the numpy values keeps float32 numbers short
+                chunk = values[first:first + 100000]
+                textSequenceFile.write('\n'.join(map(str, chunk)) + '\n')
 
 def dumpToBinaryFile(dataToDump):
     """
@@ -442,47 +219,23 @@ def dumpToBinaryFile(dataToDump):
     Returns:
         None
     """
-    ### Dumping in text file
-    # stringToDump = ""
-    # for data in dataToDump:
-    #     if type(data) == int:
-    #         stringToDump += str(pack('f', data))[2:-1]
-    #         textSequenceFile.write(pack('f', data))
-    #     else:
-    #         for value in data:
-    #             stringToDump += str(pack('f', value))[2:-1] + '\n'
-    #             textSequenceFile.writepack('f', value)
-
-    with open('Sequence.seqn', 'wb') as textSequenceFile:
-        # textSequenceFile.write(stringToDump)
+    with open('Sequence.seqn', 'wb') as binarySequenceFile:
         for data in dataToDump:
-            if type(data) == int:
-                textSequenceFile.write(pack('f', data))
-            else:
-                for value in data:
-                    textSequenceFile.write(pack('f', value))
-        # for character in list(stringToDump):
-            # if character != '\n':
-            #     textSequenceFile.write(pack('c', character))
-            # else:
-            #     textSequenceFile.write('\n')      
-           
-      
+            np.asarray(data, dtype=np.float32).tofile(binarySequenceFile)
+
+
 def generateAxisHeader(axisData):
     """
     Generate the axis header data.
 
     Args:
-        axisData (list): The list of axis data.
+        axisData (array): The axis data.
 
     Returns:
-        list: The generated axis header data.
+        array: number of elements per loop, number of loops and the data.
     """
-    nbElementsPerLoop = len(axisData)
-    nbOfLoops = 1
-    fullData = [nbElementsPerLoop, nbOfLoops] + axisData
-
-    return fullData
+    header = np.array([len(axisData), 1], dtype=np.float32)
+    return np.concatenate((header, axisData)).astype(np.float32)
 
 def listToBinary(data, fileName):
     """
@@ -497,100 +250,6 @@ def listToBinary(data, fileName):
     """
     listToDump = np.array(data).astype('float32')
     listToDump.tofile(fileName)
-
-def decodeRawData(rawData):
-    """
-    Decodes the raw data and extracts various components.
-
-    Args:
-        rawData (list): A list containing the raw data.
-
-    Returns:
-        tuple: A tuple containing the following components:
-            - loopCounters (int): The loop counters.
-            - loopRanges (int): The loop ranges.
-            - loopBlocks (int): The loop blocks.
-            - repetitionTimes (int): The repetition times.
-            - gradAxis (int): The gradient axis.
-            - gradStartTimes (int): The gradient start times.
-            - gradArrays (int): The gradient arrays.
-            - rfStartTimes (int): The RF start times.
-            - rfMagnArrays (int): The RF magnitude arrays.
-            - rfPhaseArrays (int): The RF phase arrays.
-            - adcStartTimes (int): The ADC start times.
-            - adcArrays (int): The ADC arrays.
-    """
-    loopCounters = rawData[0]
-    loopRanges = rawData[1]
-    loopBlocks = rawData[2]
-    repetitionTimes = rawData[3]
-    gradAxis = rawData[4]
-    gradStartTimes = rawData[5]
-    gradArrays = rawData[6]
-    rfStartTimes = rawData[7]
-    rfMagnArrays = rawData[8]
-    rfPhaseArrays = rawData[9]
-    adcStartTimes = rawData[10]
-    adcArrays = rawData[11]
-
-    return loopCounters, loopRanges, loopBlocks, repetitionTimes, gradAxis, \
-           gradStartTimes, gradArrays, rfStartTimes, rfMagnArrays, \
-           rfPhaseArrays, adcStartTimes, adcArrays
-
-def decodeFormattedTRData(formattedTRData):
-    """
-    Decode the formatted TR data.
-
-    Args:
-        formattedTRData (list): A list containing the formatted TR data.
-
-    Returns:
-        tuple: A tuple containing the decoded TR data in the following order:
-            - repetitionTimes (int): The repetition times.
-            - rfSampledMagnAxisTR (int): The RF sampled magnitude axis TR.
-            - rfSampledPhaseAxisTR (int): The RF sampled phase axis TR.
-            - zAxisTR (int): The Z-axis TR.
-            - yAxisTR (int): The Y-axis TR.
-            - xAxisTR (int): The X-axis TR.
-            - adcAxisTR (int): The ADC axis TR.
-    """
-    repetitionTimes = formattedTRData[0]
-    rfSampledMagnAxisTR = formattedTRData[1]
-    rfSampledPhaseAxisTR = formattedTRData[2]
-    zAxisTR = formattedTRData[3]
-    yAxisTR = formattedTRData[4]
-    xAxisTR = formattedTRData[5]
-    adcAxisTR = formattedTRData[6]
-
-    return repetitionTimes, rfSampledMagnAxisTR, rfSampledPhaseAxisTR, zAxisTR, \
-        yAxisTR, xAxisTR, adcAxisTR
-
-def decodeSequenceTiming(sequenceTiming):
-    """
-    Decodes the sequence timing information.
-
-    Args:
-        sequenceTiming (list): A list containing the sequence timing information.
-
-    Returns:
-        tuple: A tuple containing the decoded sequence timing information in the following order:
-            - rfMagnAxis (float): RF magnitude axis value.
-            - rfPhaseAxis (float): RF phase axis value.
-            - xAxis (float): X-axis value.
-            - yAxis (float): Y-axis value.
-            - zAxis (float): Z-axis value.
-            - adcAxis (float): ADC axis value.
-            - timeAxis (float): Time axis value.
-    """
-    rfMagnAxis = sequenceTiming[0]
-    rfPhaseAxis = sequenceTiming[1]
-    xAxis = sequenceTiming[2]
-    yAxis = sequenceTiming[3]
-    zAxis = sequenceTiming[4]
-    adcAxis = sequenceTiming[5]
-    timeAxis = sequenceTiming[6]
-
-    return rfMagnAxis, rfPhaseAxis, xAxis, yAxis, zAxis, adcAxis, timeAxis
 
 import struct
 
