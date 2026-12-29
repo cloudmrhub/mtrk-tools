@@ -11,11 +11,10 @@ The echo is asymmetric: as much of the readout before the echo is left out as
 TE requires. The reconstruction has to fill it (settings.pre_echo).
 """
 
-import sys
 from functools import partial
 from pathlib import Path
 
-sys.path.append(str(Path(__file__).resolve().parents[1] / "mtrk_sequences"))
+# makes the tools of mtrk_designer_api importable
 from sequence_helpers import GAMMA, trapezoid, lobe, symmetric_gradient, rf_step
 import sequence_helpers as helpers
 from SDL_read_write.pydanticSDLHandler import *
@@ -359,14 +358,16 @@ def mprage_generator(
 
 
 # ==============================================================================
-# Write mprage.mtrk and mprage.seq
+# Write mprage.mtrk and mprage.seq next to this script
 # ==============================================================================
 if __name__ == "__main__":
     mprage = mprage_generator()
-    with open("mprage.mtrk", "w") as sdlFileOut:
+    folder = Path(__file__).resolve().parent
+    mtrk_file, seq_file = str(folder / "mprage.mtrk"), str(folder / "mprage.seq")
+    with open(mtrk_file, "w") as sdlFileOut:
         options = jsbeautifier.default_options()
         options.indent_size = 4
         data_to_print = jsbeautifier.beautify(
             json.dumps(mprage.model_dump(mode="json")), options)
         sdlFileOut.write(re.sub(r'}, {', '},\n            {', data_to_print))
-    mtrkToPulseqConverter("mprage.mtrk", "mprage.seq", plot=False)
+    mtrkToPulseqConverter(mtrk_file, seq_file, plot=False)

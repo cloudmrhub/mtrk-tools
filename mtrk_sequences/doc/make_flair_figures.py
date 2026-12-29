@@ -3,7 +3,7 @@ Figures of flair_generator.md, made from flair.mtrk and the simulated image.
 
     python flair_generator.py      (in mtrk_sequences, writes flair.mtrk)
     julia sim_brain_flair.jl       (in mtrk_sequences, writes flair.nii.gz)
-    python doc/make_figures.py [path/to/flair.nii.gz]
+    python doc/make_flair_figures.py [path/to/flair.nii.gz]
 
 Needs numpy and matplotlib.
 """

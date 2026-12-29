@@ -13,7 +13,7 @@ import sys
 import matplotlib.pyplot as plt
 import numpy as np
 
-import make_figures as figures   # the plotting of the FLAIR figures
+import make_flair_figures as figures   # the plotting of the FLAIR figures
 
 DOC = figures.DOC
 NIFTI = DOC.parent / "tse.nii.gz"

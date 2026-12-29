@@ -1,6 +1,6 @@
 """
-Helper functions shared by the sequence generators (flair_generator.py and
-tse_generator.py here, mprage_generator.py in mtrk_designer_api).
+Helper functions shared by the sequence generators (flair_generator.py,
+mprage_generator.py and tse_generator.py).
 
 Importing this module makes the tools of mtrk_designer_api importable.
 """

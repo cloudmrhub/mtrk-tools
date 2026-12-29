@@ -175,11 +175,11 @@ bright outer rim is skin: the simulation keeps the long T2 of the phantom for it
 
 ## Figures
 
-The figures are made by `doc/make_figures.py` from `flair.mtrk` and the image
+The figures are made by `doc/make_flair_figures.py` from `flair.mtrk` and the image
 saved by `sim_brain_flair.jl`:
 
 ```bash
-python doc/make_figures.py [path/to/flair.nii.gz]
+python doc/make_flair_figures.py [path/to/flair.nii.gz]
 ```
 
 Without an argument it reads `flair.nii.gz` in `mtrk_sequences`.
