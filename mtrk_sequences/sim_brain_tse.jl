@@ -53,7 +53,7 @@ n_a, pe_start      = cfg["n_a"], cfg["pe_start"]
 n_pe, n_y_fov      = cfg["pe_lines"], cfg["pe_lines_fov"]
 base_res           = seq.DEF["Nx"]
 ref_lines, ref_center = cfg["ref_lines"], cfg["ref_center_line"]
-nslices = seq.DEF["Nz"]
+nslices = mtrk["infos"]["slices"]
 spacing = cfg["slice_spacing_um"]*1e-6 # m
 
 # ============================================================================

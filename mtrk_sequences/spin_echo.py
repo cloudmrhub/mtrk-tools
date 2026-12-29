@@ -277,13 +277,14 @@ def spin_echo(
         grad_step("read", "grad_read", read_time),
         Adc(object="adc", time=adc_time, frequency=0, phase=0,
             added_phase=AddedPhase(type="float", float=0),
-            # TODO: "line" should follow the phase-encoding loop;
-            # to be changed together with add_cartesian_readout
-            mdh={"line": MdhOption(type="counter", counter=0),
-                 "first_scan_slice": MdhOption(type="counter", counter=0,
-                                               target=0),
-                 "last_scan_slice": MdhOption(type="counter", counter=0,
-                                              target=n_y)}),
+            mdh={"line": MdhOption(type="counter", counter=line_counter),
+                 **({"partition": MdhOption(type="counter", counter=2)}
+                    if is3d else {}),
+                 "first_scan_slice": MdhOption(type="counter",
+                                               counter=line_counter, target=0),
+                 "last_scan_slice": MdhOption(type="counter",
+                                              counter=line_counter,
+                                              target=n_y - 1)}),
         # rewinder and spoiler
         phase_step("phase_rewind", end_time, -1),
         *partition_steps("partition_rewind", end_time, -1),

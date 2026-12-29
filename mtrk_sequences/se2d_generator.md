@@ -56,9 +56,7 @@ slice gradient, so another value changes the real slice thickness.
 - **TE and TR as equations** in the mtrk file (`set(TE)`, `set(TR)`). Changing
   them there does not repeat the minimum TE and TR checks.
 
-The mdh entry `line` still refers to counter 0 and not to the phase-encoding
-loop (counter 2). This is to be solved together with `spin_echo.py` and the
-sequences which use `add_cartesian_readout`. The simulation below does not use it.
+The mdh entry `line` holds the phase-encoding index.
 
 ## Sequence diagram
 
@@ -69,8 +67,11 @@ The first 30 ms of a TR; nothing happens in the rest of it.
 ## Simulation result
 
 `sim_brain_se2d.jl` reads `se2d.mtrk`, simulates it with KomaMRI on a slice of
-the 3D brain phantom with one receive coil and reconstructs it with a Fourier
-transform.
+the 3D brain phantom with one receive coil. For the reconstruction the samples are placed by their
+k-space trajectory with `reconstruct_with_labels` of KomaMRI. A comparison with
+the previous Fourier transform of the same data:
+
+![Previous and new reconstruction](recon_compare_se2d.png)
 
 ```bash
 julia --project=<KomaInterface.jl> sim_brain_se2d.jl     # in mtrk_sequences

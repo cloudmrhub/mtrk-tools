@@ -47,7 +47,7 @@ nconc  = loop_range("main", "block_concat")        # interleaved concatenations
 nshots = loop_range("block_concat", "block_TR")    # echo trains per slice
 nper   = loop_range("block_TR", "block_TSE")       # slices per TR
 etl    = count(s -> s["action"] == "adc", mtrk["instructions"]["block_TSE"]["steps"])
-nslices = seq.DEF["Nz"]
+nslices = mtrk["infos"]["slices"]
 nlines  = seq.DEF["Ny"]
 # slice spacing, from the frequency offset per slice and the slice gradient
 hz_per_slice = parse(Float64, match(r"int\(([\d.]+)\*",

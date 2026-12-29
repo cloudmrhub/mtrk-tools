@@ -55,7 +55,11 @@ The first 12 ms of a TR.
 
 `sim_brain_gre2d.jl` simulates the sequence with KomaMRI on a 3D brain phantom
 with one receive coil and reconstructs the slice. The phantom has no T2*
-decay or field inhomogeneity, only the fat shift.
+decay or field inhomogeneity, only the fat shift. For the reconstruction the samples are placed by their
+k-space trajectory with `reconstruct_with_labels` of KomaMRI. A comparison with
+the previous Fourier transform of the same data:
+
+![Previous and new reconstruction](recon_compare_gre2d.png)
 
 ```bash
 julia --project=<KomaInterface.jl> sim_brain_gre2d.jl     # in mtrk_sequences

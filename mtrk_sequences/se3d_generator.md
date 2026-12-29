@@ -51,8 +51,8 @@ All parameters are optional. Times are in µs, lengths in mm, angles in degrees.
   folding in from outside the encoded partitions.
 - **TE and TR as equations** in the mtrk file (`set(TE)`, `set(TR)`).
 
-The mdh entry `line` still refers to counter 0, not to the phase-encoding loop.
-The simulation does not use it.
+The mdh entry `line` holds the phase-encoding index, `partition` that of the
+partition.
 
 ## Sequence diagram
 

@@ -6,7 +6,6 @@
 # The matrix size and the slice thickness are read from the mtrk file.
 
 using KomaMRI
-using FFTW
 using Random
 using ImageView, Images
 using KomaInterface
@@ -76,20 +75,13 @@ raw = simulate(obj, seq, sys; sim_params)
 # ============================================================================
 # Reconstruction
 # ============================================================================
-# one readout per phase-encoding line, from the lowest to the highest line
-n_pe = seq.DEF["Ny"]
-base_res = seq.DEF["Nx"]
-nro = mtrk["settings"]["readout_os"]*base_res # samples with oversampling
-length(raw.profiles) == n_pe ||
-    error("$(length(raw.profiles)) readouts, expected $n_pe")
-kspace = zeros(ComplexF32, n_pe, nro)
-for line in 1:n_pe
-    kspace[line, :] = raw.profiles[line].data[:, 1]
-end
-
-image = fftshift(fft(kspace))
-# remove the readout oversampling
-image = abs.(image[:, (1:base_res) .+ (nro - base_res)÷2])
+# KomaMRI's reconstruction places the samples by their k-space trajectory and
+# removes the readout oversampling
+result = reconstruct_with_labels(raw)
+image = abs.(Array(only(result.images).image))[:, :, 1, 1, 1, 1] # (x, y)
+# rows along the phase and columns along the readout direction, with x and y
+# decreasing, as in the figures of the other sequences
+image = circshift(reverse(permutedims(image), dims=(1,2)), (1,1))
 
 # ============================================================================
 # Display and save

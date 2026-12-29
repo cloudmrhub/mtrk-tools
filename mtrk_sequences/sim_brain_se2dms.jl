@@ -31,7 +31,7 @@ sys = Scanner(limits=HardwareLimits(B0=B0))
 # the slices of the 3D brain phantom, one slice thickness beyond the outer ones
 # for their profiles; spins every 1 mm
 thickness_mm = 1e3*seq.DEF["FOV"][3]
-nslices = seq.DEF["Nz"]
+nslices = mtrk["infos"]["slices"]
 ss = [1,1,1]
 center, dz_mm = 180, 0.5 # slice index at z = 0 and slice spacing of the stored phantom
 half = round(Int, (nslices/2 + 1)*thickness_mm/dz_mm)

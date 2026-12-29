@@ -88,7 +88,7 @@ def flair_generator(
         k = n_y/2 - (e+1)*n_b + (s - n_a)    for s >= n_a
     For an effective echo early in the train no such split exists; then every
     echo gets a block of n_shots lines, in cyclic order (n_a = n_shots).
-    The mdh counters of the file cannot express this, so "line" holds the shot
+    The mdh counters of the file cannot express this, so "segment" holds the shot
     and "slice" the position within the concatenation, and the reconstruction
     has to reorder the data with the equations "equation_pe_<echo>".
 
@@ -374,7 +374,7 @@ def flair_generator(
             Adc(object="adc", time=int(round(echo_center - adc_us / 2)),
                 frequency=0, phase=0,
                 added_phase=AddedPhase(type="float", float=0),
-                mdh={"line": MdhOption(type="counter", counter=2),
+                mdh={"segment": MdhOption(type="counter", counter=2),
                      "slice": MdhOption(type="counter", counter=3)}),
             GradWithAmplitude(axis="phase", object="grad_phase",
                               time=read_start + read_len, amplitude=rewind)]

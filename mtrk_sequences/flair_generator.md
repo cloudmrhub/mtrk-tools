@@ -130,7 +130,7 @@ example `te_us=20000`), every echo gets a block of `n_shots` lines in cyclic
 order.
 
 **For reconstruction:** the mdh counters cannot express this order. In the file
-`line` holds the shot and `slice` the position of the slice within its
+`segment` holds the shot and `slice` the position of the slice within its
 concatenation. The data have to be reordered with the equations
 `equation_pe_<echo>`, as `sim_brain_flair.jl` does.
 

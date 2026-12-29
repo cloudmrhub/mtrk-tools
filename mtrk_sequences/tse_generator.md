@@ -118,7 +118,7 @@ i = start - (e+1)*n_b + (s - n_a)    for s >= n_a
 With the default parameters `n_a = 10`, `n_b = 1`, `start = -75` and echo 8
 samples the center.
 
-**For reconstruction:** in the file, the mdh counter `line` holds the shot and
+**For reconstruction:** in the file, the mdh counter `segment` holds the shot and
 `slice` the loop index of the slice. `settings` holds `etl`, `shots`, `n_a`,
 `pe_start` and the matrix sizes; `line_index()` of `tse_generator.py` gives the
 line, and `sim_brain_tse.jl` shows the full reconstruction.

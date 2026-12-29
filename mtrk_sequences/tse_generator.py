@@ -124,7 +124,7 @@ def tse_generator(
     dwell_us is the dwell time of a pixel, that is half of the ADC dwell time
     (2x oversampling); the bandwidth per pixel is 1/(base_resolution*dwell_us).
 
-    The mdh counters of the file hold the shot ("line") and the loop index of
+    The mdh counters of the file hold the shot ("segment") and the loop index of
     the slice ("slice"); the reconstruction finds the phase-encoding lines with
     line_index() from the values in settings.
 
@@ -244,7 +244,7 @@ def tse_generator(
     def adc_step(name, time):
         return Adc(object=name, time=int(time), frequency=0, phase=0,
                    added_phase=AddedPhase(type="float", float=0),
-                   mdh={"line": MdhOption(type="counter", counter=2),
+                   mdh={"segment": MdhOption(type="counter", counter=2),
                         "slice": MdhOption(type="counter", counter=3)})
 
     # ==========================================================================
