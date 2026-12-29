@@ -31,13 +31,17 @@ sys = Scanner(limits=HardwareLimits(B0=B0))
 # the encoded slab of the 3D brain phantom, which holds the edges of the excited
 # one, and 4 mm beyond it on both sides; spins every 1 mm
 slab_mm = 1e3*seq.DEF["FOV"][3]
-ss = [2,2,2]
+ss = [1,1,1]
+us = [1,1,1]
 center, dz_mm = 180, 0.5 # slice index at z = 0 and slice spacing of the stored phantom
 half = round(Int, (slab_mm/2 + 4)/dz_mm)
-obj = brain_phantom3D(ss=ss, start_end=[center - half, center + half])
-# shift each spin randomly within its grid cell through the slice, with a fixed
-# seed. On a regular grid the crushers would not dephase as in a real object.
-obj.z .+= (rand(MersenneTwister(1), length(obj)) .- 0.5) .* (ss[3]*dz_mm*1e-3)
+obj = brain_phantom3D(ss=ss, us=us, start_end=[center - half, center + half])
+# shift each spin randomly within its grid cell, with a fixed seed. On a regular
+# grid the spoiler gradients would not dephase as in a real object.
+rng = MersenneTwister(1)
+for (position, cell) in zip((obj.x, obj.y, obj.z), ss ./ us .* dz_mm .* 1e-3)
+    position .+= (rand(rng, length(obj)) .- 0.5) .* cell
+end
 
 # ============================================================================
 # Relaxation times and off-resonance
