@@ -131,14 +131,18 @@ def sim_result(path, filename="flair_sim_result.png",
     offset = int(np.frombuffer(raw, "<f4", 1, 108)[0])
     image = np.frombuffer(raw, "<f4", shape.prod(), offset).reshape(shape, order="F")
 
-    fig, axes = plt.subplots(1, shape[2], figsize=(10, 5.3), facecolor="black",
-                             squeeze=False)
+    # a grid which is as square as possible, at least as wide as it is high
+    ncols = int(np.ceil(np.sqrt(shape[2])))
+    nrows = int(np.ceil(shape[2] / ncols))
+    fig, axes = plt.subplots(nrows, ncols, facecolor="black", squeeze=False,
+                             figsize=(4 * ncols, 4 * nrows + .5))
     # window for the brain: a bright skin clips
     vmax = 1.8 * np.median(image[image > .1 * np.percentile(image, 99)])
-    for i, ax in enumerate(axes[0]):
+    for ax in axes.flat:
+        ax.axis("off")
+    for i, ax in zip(range(shape[2]), axes.flat):
         ax.imshow(image[:, :, i], cmap="gray", vmin=0, vmax=vmax)
         ax.set_title(f"slice {i + 1}", color="white")
-        ax.axis("off")
     fig.suptitle(title, color="white")
     fig.tight_layout()
     fig.savefig(DOC / filename, dpi=150, facecolor="black")

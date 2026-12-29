@@ -1,7 +1,8 @@
 # se2d_generator.py
 
 Generates a 2D single-slice Cartesian spin echo sequence in mtrk: one
-phase-encoding line per TR.
+phase-encoding line per TR. The sequence itself is built by `spin_echo.py`,
+which se2d, se2dms and se3d share.
 
 ## Usage
 
@@ -56,8 +57,8 @@ slice gradient, so another value changes the real slice thickness.
   them there does not repeat the minimum TE and TR checks.
 
 The mdh entry `line` still refers to counter 0 and not to the phase-encoding
-loop (counter 2). This is to be solved together with the other sequences which
-use `add_cartesian_readout`. The simulation below does not use it.
+loop (counter 2). This is to be solved together with `spin_echo.py` and the
+sequences which use `add_cartesian_readout`. The simulation below does not use it.
 
 ## Sequence diagram
 
