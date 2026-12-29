@@ -8,9 +8,6 @@ import json
 from SDL_read_write.pydanticSDLHandler import *
 from mtrkToPulseqConverter import *
 
-## Name of the file to convert from mtrk to Pulseq format
-fileToConvert = 'C:/Users/artiga02/Downloads/output_sdl_file_radial.mtrk'
-outputFile = 'C:/Users/artiga02/Downloads/output_sdl_file_radial.seq'
 
 def manualMtrkToPulseqConverter(fileToConvert = "test.mtrk", outputFile = "test.seq"):
     """

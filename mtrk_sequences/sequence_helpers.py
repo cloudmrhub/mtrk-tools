@@ -1,6 +1,6 @@
 """
 Helper functions shared by the sequence generators (flair_generator.py,
-mprage_generator.py and tse_generator.py).
+mprage_generator.py, se2d_generator.py and tse_generator.py).
 
 Importing this module makes the tools of mtrk_designer_api importable.
 """
@@ -15,8 +15,7 @@ import numpy as np
 from SDL_read_write.pydanticSDLHandler import *
 from External import adiabatic
 from simpleWaveformGenerator import pulse_designer
-
-GAMMA = 42.577e6  # Hz/T
+from mtrk_constants import GAMMA
 
 
 # =============================================================================

@@ -1,11 +1,15 @@
+import sys
+from pathlib import Path
+
+# mtrk_designer_api, the folder above this one
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+
 import ReadoutBlocks.readoutWaveformGenerator as rwg
 # import readoutWaveformGenerator as rwg
 import matplotlib.pyplot as plt
 import numpy as np
 import math
-import sys
 import os
-sys.path.append("C:/Users/artiga02/mtrk_designer_gui/app/mtrk_designer_api")
 from SDL_read_write.pydanticSDLHandler import *
 
 def findMarkStep(base_sequence, blockName):

@@ -12,10 +12,7 @@ import json
 import copy
 from types import SimpleNamespace
 from SDL_read_write.pydanticSDLHandler import *
-
-## Name of the file to convert from mtrk to Pulseq format
-#fileToConvert = 'C:/Users/artiga02/Downloads/output_sdl_file_radial.mtrk'
-#outputFile = 'C:/Users/artiga02/Downloads/output_sdl_file_radial.seq'
+from mtrk_constants import GAMMA
 
 def mtrkToPulseqConverter(fileToConvert = "test.mtrk", outputFile = "test.seq",
                           plot = True):
@@ -146,13 +143,7 @@ def fillSequence(sequence_data,
         # the encoded volume, including any slice oversampling
         fov_z = (fovs[2] if len(fovs) > 2 else infos.slices*infos.dz)*1e-3
     else:
-        slice_thickness = next((o.thickness*1e-3
-                        for o in sequence_data.objects.values()
-                        if o.type == "rf"
-                        and getattr(o, "purpose", "") == "excitation"), 0)
-        if (slice_thickness == 0):
-            slice_thickness = float(infos.dz)*1e-3
-        fov_z = slice_thickness*infos.slices
+        fov_z = infos.dz*1e-3   # the slice thickness, also with several slices
     if write_seq:
         # Prepare the sequence output for the scanner
         seq.set_definition(key="FOV", value=[fov_x, fov_y, fov_z])
@@ -329,8 +320,7 @@ class SequenceWalker:
 
         # gradients with an amplitude equation, for the current loop counters
         for equationString, original in zip(equations, variableEvents):
-            gyromagneticRatio = 42577 # Hz/T converting mT/m to Hz/m
-            amplitude = self.evaluate(equationString)*gyromagneticRatio
+            amplitude = self.evaluate(equationString)*GAMMA*1e-3
             events[position[id(original)]].waveform = amplitude*original.waveform
 
         for blockIndices in blockList:
@@ -349,11 +339,10 @@ class SequenceWalker:
         Amplitude and slew rate of the gradients as they are played out.
         """
         limits = self.sequence_data.system
-        gyromagneticRatio = 42577 # Hz/T converting mT/m to Hz/m
         for event in events:
             if event.type != "grad":
                 continue
-            waveform = event.waveform / gyromagneticRatio # mT/m
+            waveform = event.waveform / (GAMMA*1e-3) # mT/m
             amplitude = np.max(np.abs(waveform))
             # a gradient starts from zero and returns to zero
             steps = np.diff(np.concatenate(([0], waveform, [0])))
@@ -512,8 +501,7 @@ def extractStepInformation(sequence_data, currentBlock, event_opts,
             case "grad":
                 variableAmplitudeFlag = False
                 gradientArray = []
-                gyromagneticRatio = 42.577*1e6 # Hz/T converting mT/m to Hz/m
-                gradientAmplitude = currentObject.amplitude*gyromagneticRatio*1e-3
+                gradientAmplitude = currentObject.amplitude*GAMMA*1e-3
                 if "amplitude" in dict(currentBlock.steps[stepIndex]):
                     if currentBlock.steps[stepIndex].amplitude == "flip":
                         gradientAmplitude = -gradientAmplitude

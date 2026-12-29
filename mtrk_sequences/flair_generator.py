@@ -455,7 +455,8 @@ def flair_generator(
     # Settings, sequence information and summary
     # =========================================================================
     sequence_data.settings = Settings(
-        readout_os=readout_os, TE=int((center_echo + 1) * esp), TR=tr_us, TI=ti_us)
+        readout_os=readout_os, TE=int((center_echo + 1) * esp), TR=tr_us, TI=ti_us,
+        base_resolution=n_x)
 
     fovs = [int(v) if float(v).is_integer() else v for v in (fov_x, fov_y)]
     thickness = int(slice_thickness_mm) if float(slice_thickness_mm).is_integer() \

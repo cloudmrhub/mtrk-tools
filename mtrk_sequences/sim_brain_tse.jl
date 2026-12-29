@@ -23,7 +23,6 @@ using Random
 using ImageView, Images
 using KomaInterface
 using NIfTI
-using JSON
 using CUDA
 
 # ============================================================================
@@ -32,21 +31,8 @@ using CUDA
 seq_file = isempty(ARGS) ? joinpath(@__DIR__,"tse.mtrk") : abspath(ARGS[1])
 seq = KomaInterface.read_seq(seq_file)
 
-mtrk = JSON.parsefile(seq_file)
-
-# Scanner with the system limits of the mtrk file (values the file does not have
-# keep the KomaMRI defaults).
-limits = HardwareLimits()
-system = get(mtrk, "system", Dict())
-for (key, fields, unit) in (("gmax_mTm",            (:Gmax,),             1e-3),  # T/m
-                            ("slew_mTm_ms",         (:Smax,),             1.0),   # T/m/s
-                            ("rf_ringdown_time_us", (:RF_ring_down_time,), 1e-6), # s
-                            ("rf_dead_time_us",     (:RF_dead_time,),      1e-6),
-                            ("adc_dead_time_us",    (:ADC_dead_time,),     1e-6),
-                            ("grt_us",              (:GR_Δt, :DUR_Δt),     1e-6),
-                            ("b0_T",                (:B0, ),                  1))
-    haskey(system, key) && foreach(f -> setproperty!(limits, f, system[key]*unit), fields)
-end
+# the sections of the mtrk file
+mtrk = seq.DEF["mtrk"]
 
 # ============================================================================
 # Receive coils
@@ -54,7 +40,9 @@ end
 # birdcage-like array around the object, radius and half length in meters
 ncoils = 8
 receiver = BirdcageCoilSens(ncoils=ncoils, radius=0.11, L=0.15)
-sys = Scanner(limits=limits, receiver=receiver)
+# the simulation only takes the field strength from the scanner's limits
+B0 = seq.DEF["B0"]
+sys = Scanner(limits=HardwareLimits(B0=B0), receiver=receiver)
 
 # ============================================================================
 # Sequence structure, read from the file
@@ -63,9 +51,9 @@ cfg = mtrk["settings"]
 accel, nshots, etl = cfg["accel"], cfg["shots"], cfg["etl"]
 n_a, pe_start      = cfg["n_a"], cfg["pe_start"]
 n_pe, n_y_fov      = cfg["pe_lines"], cfg["pe_lines_fov"]
-base_res           = cfg["base_resolution"]
+base_res           = seq.DEF["Nx"]
 ref_lines, ref_center = cfg["ref_lines"], cfg["ref_center_line"]
-nslices = mtrk["infos"]["slices"]
+nslices = seq.DEF["Nz"]
 spacing = cfg["slice_spacing_um"]*1e-6 # m
 
 # ============================================================================
@@ -98,7 +86,7 @@ obj.z .+= (rand(MersenneTwister(1), length(obj)) .- 0.5) .* (ss[3]*dz_mm*1e-3)
 # The relaxation times of the phantom are those at 1.5 T. For a 3 T system they
 # are replaced. The T2 values of grey matter, white matter and muscle are those
 # of Stanisz et al. (Magn Reson Med 2005); CSF, fat and skin keep the phantom's T2.
-is_3T = abs(limits.B0 - 3) < 0.2 # "3 T" scanners are at 2.89 T
+is_3T = abs(B0 - 3) < 0.2 # "3 T" scanners are at 2.89 T
 fat = isapprox.(obj.T1, 0.35; atol=1e-3) # found before T1 changes
 if is_3T
     # tissues are recognized by their 1.5 T value of T1
@@ -113,12 +101,12 @@ if is_3T
         obj.T2[tissue] .= t2_3T
     end
 end
-println("B0 = $(limits.B0) T: ", is_3T ? "T1 and T2 set to 3 T values" :
+println("B0 = $(B0) T: ", is_3T ? "T1 and T2 set to 3 T values" :
                                         "T1 and T2 of the phantom kept (1.5 T)")
 
 # Only fat is off resonance, on the frequency of the fat saturation pulse
 obj.Δw .= 0
-obj.Δw[fat] .= 2π * (-3.3e-6 * 42.577e6 * limits.B0)
+obj.Δw[fat] .= 2π * (-3.3e-6 * 42.577e6 * B0)
 
 println("$(length(obj)) spins, $nslices slices, $ncoils coils, ",
         "acceleration $accel, $(round(Int, sum(seq.DUR))) s of sequence")

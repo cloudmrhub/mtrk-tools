@@ -15,7 +15,6 @@ using Random
 using ImageView, Images
 using KomaInterface
 using NIfTI
-using JSON
 using CUDA
 
 # ============================================================================
@@ -24,23 +23,12 @@ using CUDA
 seq_file = joinpath(@__DIR__,"mprage.mtrk")
 seq = KomaInterface.read_seq(seq_file)
 
-mtrk = JSON.parsefile(seq_file)
+# the sections of the mtrk file
+mtrk = seq.DEF["mtrk"]
 
-# Scanner with the field strength and system limits of the mtrk file. A file
-# without b0_T is for 2.89 T; other missing values keep the KomaMRI defaults. rf_dt_us, the spacing of the RF samples, is not
-# KomaMRI's RF raster and stays unused.
-limits = HardwareLimits(B0=2.89)
-system = get(mtrk, "system", Dict())
-for (key, fields, unit) in (("gmax_mTm",            (:Gmax,),             1e-3),  # T/m
-                            ("slew_mTm_ms",         (:Smax,),             1.0),   # T/m/s
-                            ("rf_ringdown_time_us", (:RF_ring_down_time,), 1e-6), # s
-                            ("rf_dead_time_us",     (:RF_dead_time,),      1e-6),
-                            ("adc_dead_time_us",    (:ADC_dead_time,),     1e-6),
-                            ("grt_us",              (:GR_Δt, :DUR_Δt),     1e-6),
-                            ("b0_T",                (:B0,),                1.0))  # T
-    haskey(system, key) && foreach(f -> setproperty!(limits, f, system[key]*unit), fields)
-end
-sys = Scanner(limits=limits)
+# the simulation only takes the field strength from the scanner's limits
+B0 = seq.DEF["B0"]
+sys = Scanner(limits=HardwareLimits(B0=B0))
 
 # ============================================================================
 # Brain phantom
@@ -66,7 +54,7 @@ obj.z .+= (rand(MersenneTwister(1), length(obj)) .- 0.5) .* Δz
 # are replaced, which changes the T1 contrast at the TI of the sequence. The T2
 # values of grey matter, white matter and muscle are those of Stanisz et al.
 # (Magn Reson Med 2005); CSF, fat and skin keep the phantom's T2.
-is_3T = abs(limits.B0 - 3) < 0.2 # "3 T" scanners are at 2.89 T
+is_3T = abs(B0 - 3) < 0.2 # "3 T" scanners are at 2.89 T
 fat = isapprox.(obj.T1, 0.35; atol=1e-3) # found before T1 changes
 if is_3T
     # tissues are recognized by their 1.5 T value of T1
@@ -81,12 +69,12 @@ if is_3T
         obj.T2[tissue] .= t2_3T
     end
 end
-println("B0 = $(limits.B0) T: ", is_3T ? "T1 and T2 set to 3 T values" :
+println("B0 = $(B0) T: ", is_3T ? "T1 and T2 set to 3 T values" :
                                         "T1 and T2 of the phantom kept (1.5 T)")
 
 # Only fat is off resonance, by -3.3 ppm; it appears shifted along the readout
 obj.Δw .= 0
-obj.Δw[fat] .= 2π * (-3.3e-6 * 42.577e6 * limits.B0)
+obj.Δw[fat] .= 2π * (-3.3e-6 * 42.577e6 * B0)
 
 println("$(length(obj)) spins, $(round(Int, sum(seq.DUR))) s of sequence")
 
@@ -104,10 +92,10 @@ raw = simulate(obj, seq, sys; sim_params)
 # The readouts are in acquisition order: partitions (outer loop), lines; the
 # dummy TRs have no ADC. Counter n of a loop is at k = n - size÷2.
 cfg = mtrk["settings"]
-Ny, Npar = mtrk["infos"]["pelines"], mtrk["infos"]["slices"] # encoded sizes
-Nro = cfg["readout_os"]*cfg["base_resolution"]
+Ny, Npar = seq.DEF["Ny"], seq.DEF["Nz"] # encoded sizes
+Nro = cfg["readout_os"]*seq.DEF["Nx"]
 # the echo is asymmetric: the first samples of the full readout are missing
-Nacq = cfg["readout_os"]*(cfg["pre_echo"] + cfg["base_resolution"]÷2)
+Nacq = cfg["readout_os"]*(cfg["pre_echo"] + seq.DEF["Nx"]÷2)
 length(raw.profiles) == Ny*Npar ||
     error("$(length(raw.profiles)) readouts, expected $(Ny*Npar)")
 acq = zeros(ComplexF32, Ny, Nro, Npar) # lines, readout, partitions

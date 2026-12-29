@@ -22,7 +22,6 @@ using Random
 using ImageView, Images
 using KomaInterface
 using NIfTI
-using JSON
 using CUDA
 
 # ============================================================================
@@ -31,23 +30,12 @@ using CUDA
 seq_file = joinpath(@__DIR__,"flair.mtrk")
 seq = KomaInterface.read_seq(seq_file)
 
-mtrk = JSON.parsefile(seq_file)
+# the sections of the mtrk file
+mtrk = seq.DEF["mtrk"]
 
-# Scanner with the system limits of the mtrk file (values the file does not have
-# keep the KomaMRI defaults). rf_dt_us, the spacing of the RF samples, is not
-# KomaMRI's RF raster and stays unused.
-limits = HardwareLimits()
-system = get(mtrk, "system", Dict())
-for (key, fields, unit) in (("gmax_mTm",            (:Gmax,),             1e-3),  # T/m
-                            ("slew_mTm_ms",         (:Smax,),             1.0),   # T/m/s
-                            ("rf_ringdown_time_us", (:RF_ring_down_time,), 1e-6), # s
-                            ("rf_dead_time_us",     (:RF_dead_time,),      1e-6),
-                            ("adc_dead_time_us",    (:ADC_dead_time,),     1e-6),
-                            ("grt_us",              (:GR_Δt, :DUR_Δt),     1e-6),
-                            ("b0_T",                (:B0, ),                  1))
-    haskey(system, key) && foreach(f -> setproperty!(limits, f, system[key]*unit), fields)
-end
-sys = Scanner(limits=limits)
+# the simulation only takes the field strength from the scanner's limits
+B0 = seq.DEF["B0"]
+sys = Scanner(limits=HardwareLimits(B0=B0))
 
 # ============================================================================
 # Sequence structure, read from the file
@@ -59,8 +47,8 @@ nconc  = loop_range("main", "block_concat")        # interleaved concatenations
 nshots = loop_range("block_concat", "block_TR")    # echo trains per slice
 nper   = loop_range("block_TR", "block_TSE")       # slices per TR
 etl    = count(s -> s["action"] == "adc", mtrk["instructions"]["block_TSE"]["steps"])
-nslices = mtrk["infos"]["slices"]
-nlines  = mtrk["infos"]["pelines"]
+nslices = seq.DEF["Nz"]
+nlines  = seq.DEF["Ny"]
 # slice spacing, from the frequency offset per slice and the slice gradient
 hz_per_slice = parse(Float64, match(r"int\(([\d.]+)\*",
                      mtrk["equations"]["equation_freq_exc"]["equation"])[1])
@@ -92,7 +80,7 @@ obj.z .+= (rand(MersenneTwister(1), length(obj)) .- 0.5) .* Δz
 # are replaced; FLAIR depends on T1, as CSF is only nulled by TI = 2.5 s with its
 # 3 T value. The T2 values of grey matter, white matter and muscle are those of
 # Stanisz et al. (Magn Reson Med 2005); CSF, fat and skin keep the phantom's T2.
-is_3T = abs(limits.B0 - 3) < 0.2 # "3 T" scanners are at 2.89 T
+is_3T = abs(B0 - 3) < 0.2 # "3 T" scanners are at 2.89 T
 fat = isapprox.(obj.T1, 0.35; atol=1e-3) # found before T1 changes
 if is_3T
     # tissues are recognized by their 1.5 T value of T1
@@ -107,12 +95,12 @@ if is_3T
         obj.T2[tissue] .= t2_3T
     end
 end
-println("B0 = $(limits.B0) T: ", is_3T ? "T1 and T2 set to 3 T values" :
+println("B0 = $(B0) T: ", is_3T ? "T1 and T2 set to 3 T values" :
                                         "T1 and T2 of the phantom kept (1.5 T)")
 
 # Only fat is off resonance, on the frequency of the fat saturation pulse
 obj.Δw .= 0
-obj.Δw[fat] .= 2π * (-3.3e-6 * 42.577e6 * limits.B0)
+obj.Δw[fat] .= 2π * (-3.3e-6 * 42.577e6 * B0)
 
 println("$(length(obj)) spins, $sim_slices of $nslices slices, ",
         "$(round(Int, sum(seq.DUR))) s of sequence")

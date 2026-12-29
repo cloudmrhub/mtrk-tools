@@ -46,7 +46,9 @@ def run(block, start, events, counters={}):
                     time = run(inner["block"], time, events,
                                {**counters, step["counter"]: i})
         elif action in ("rf", "grad", "adc"):
-            events.append((time + step["time"], step, counters))
+            # event times can be given by an equation too
+            events.append((time + int(value(step["time"], counters)), step,
+                           counters))
         elif action == "mark":
             return time + value(step["time"], counters)
     return time

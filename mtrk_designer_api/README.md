@@ -15,7 +15,6 @@ This repository contains python scripts:
 - sdlFileCreator: SDL file generator allowing to simply define MRI pulse sequences that can be read by the mtrk project simulator and driver sequence,
 - simpleWaveformGenerator: a library to generate waveforms for gradient and RF pulses,
 - SDLGenerator: a file to test and call all the tools described before (main),
-- se2d_generator: an example sequence with waveform calculation and SDL file creation. 
 
 And folders:
 - PrototypeFunctions: work in progress scripts to improve/extend the functionnalities of mtrk,
@@ -27,7 +26,7 @@ And folders:
 Additionnaly, requirements.txt helps setting the local environment by intalling the right dependencies, and Doxyfile allows to generate the doxygen documentation. 
 
 # How to run it
-An example sequence is provided in se2d_generator, py. For more details, a tutorial is available on the main project [page](https://github.com/mtrk-dev).
+An example sequence is provided in [se2d_generator.py](../mtrk_sequences/se2d_generator.py). For more details, a tutorial is available on the main project [page](https://github.com/mtrk-dev).
 
 # System limits
 An SDL file can hold the hardware limits in an optional `system` section (gradient amplitude and slew rate, RF dead and ringdown time, ADC dead time). The generators and readout blocks take them as a `System` object, and `mtrkToPulseqConverter` reports violations without changing any event. See the [SDL documentation](https://mtrk-dev.github.io/doc/sdl/#system-section).

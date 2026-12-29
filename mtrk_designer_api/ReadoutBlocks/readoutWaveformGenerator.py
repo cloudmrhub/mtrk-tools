@@ -1,5 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
+from mtrk_constants import GAMMA
 
 ## Adapted and extended from the Pulpy library by J.B. Martin (https://github.com/jonbmartin/pulpy/tree/master)
 
@@ -171,7 +172,7 @@ def spiral_varden(fov, res, gts, system, densamp, dentrans, nl, rewinder=False):
     A = 32766  # output scaling of waveform (fullscale)
 
     max_dec_ratio = 32
-    gam = 4257.0
+    gam = GAMMA * 1e-4  # Hz/Gauss
     S = (gts / 1e-6) * A / risetime
     dr = ts / gts
     OMF = 2.0 * np.pi * fov / (1 / (gam * fsgcm * gts))
@@ -441,8 +442,7 @@ def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
 
 
     # make the various gradient waveforms
-    gamma = 42.577e6  # Hz/T
-    g = (1 / (dt)) / (gamma * fovx * 1e-3 ) * 1e3 # mT/m
+    g = (1 / (dt)) / (GAMMA * fovx * 1e-3 ) * 1e3 # mT/m
     if g > gamp:
         raise ValueError(f"the readout needs {g:.1f} mT/m, more than {gamp}; "
                          "lower the bandwidth or enlarge the FOV")
@@ -480,7 +480,7 @@ def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
     # phase-encode trapezoids before/after gx
     # handle even N by changing prewinder
     # k-space lines run from -ny/2 to ny/2-1 in steps of 1/fovy (so is kz)
-    areayprew = 1/2 * ny / (gamma * fovy * 1e-3 ) *1e3 # in mT/m*s
+    areayprew = 1/2 * ny / (GAMMA * fovy * 1e-3 ) *1e3 # in mT/m*s
 
     gyprew = diry * trap_grad(areayprew, gamp, gslew  * 1000, grt)[0]
     gyprew = np.concatenate((np.zeros((1, gyprew.size % 2)), gyprew), axis=1)
@@ -493,7 +493,7 @@ def cartesian(fov, resolution, dt, system, infos, dirx=-1, diry=1, dirz=1):
     if is3D:
         # slice direction 3D encode trapezoids
         fovz, nz = fovs[2], matrix[2]
-        areazprew = 1/2 * nz / (gamma * fovz * 1e-3 ) *1e3 # in mT/m*s
+        areazprew = 1/2 * nz / (GAMMA * fovz * 1e-3 ) *1e3 # in mT/m*s
         gzprew = dirz * trap_grad(areazprew, gamp, gslew  * 1000, grt)[0]
         gzprew = dirz * np.concatenate((np.zeros((1, gzprew.size % 2)), gzprew), axis=1)
         
@@ -616,7 +616,7 @@ def radial(fov, n_spokes, theta, dt, system):
 
 
     # make the various gradient waveforms
-    gamma = 4.2577  # kHz/Gauss
+    gamma = GAMMA * 1e-7  # kHz/Gauss
     g = (1 / (1000 * dt)) / (gamma * fov)  # Gauss/cm
     if g > gamp:
         g = gamp
@@ -749,7 +749,7 @@ def spiral_arch(fov, resolution, grt, system):
     print("resolution: ", resolution, "cm")
     gamp, gslew = system.gmax_mTm, system.slew_mTm_ms
     gslew = gslew * 1e2 ## conversion to G/cm/s
-    gambar = 4257 # Hz/Gauss
+    gambar = GAMMA * 1e-4 # Hz/Gauss
     gam = gambar * (2*np.pi) 
     lam = 1 / (2 * np.pi * fov)
     beta = gambar * gslew / lam
@@ -851,7 +851,7 @@ def spiral_arch(fov, resolution, grt, system):
     return blocks, time_before_center, g, k, t, s
 
 
-def spiral_k(fov, N, f_sampling, R, ninterleaves, alpha, gm, sm, gamma=2.678e8):
+def spiral_k(fov, N, f_sampling, R, ninterleaves, alpha, gm, sm, gamma=2*np.pi*GAMMA):
     """Generate variable density spiral trajectory ONLY. No gradient included.
 
     Args:
@@ -955,7 +955,7 @@ def mtrk_epi(fov, n, etl, dt, system, offset=0, dirx=-1, diry=1):
 
 
     # make the various gradient waveforms
-    gamma = 4.2577  # kHz/Gauss
+    gamma = GAMMA * 1e-7  # kHz/Gauss
     g = (1 / (1000 * dt)) / (gamma * fov)  # Gauss/cm
     if g > gamp:
         g = gamp
@@ -1234,7 +1234,7 @@ def rosette(kmax, w1, w2, dt, dur, system=None):
     """
 
     # check if violates gradient or slew rate constraints
-    gam = 267.522 * 1e6 / 1000  # rad/s/mT
+    gam = 2 * np.pi * GAMMA / 1000  # rad/s/mT
     gambar = gam / 2 / np.pi  # Hz/mT
     if system is not None:
         if (1 / gambar) * kmax * w1 > system.gmax_mTm:
@@ -1338,13 +1338,13 @@ def spokes_grad(k, tbw, sl_thick, gmax, dgdtmax, gts):
     """
     n_spokes = k.shape[0]
 
-    area = tbw / (sl_thick / 10) / 4257  # thick * kwid = twb, kwid = gam*area
+    area = tbw / (sl_thick / 10) / (GAMMA * 1e-4)  # thick * kwid = twb, kwid = gam*area
     [subgz, nramp] = min_trap_grad(area, gmax, dgdtmax, gts)
 
     # calc gradient, add extra 0 location at end for return to (0, 0)
     # print("k[:, 0], k[:, 1] ", k[:, 0], k[:, 1])
-    gxarea = np.diff(np.concatenate((k[:, 0], np.zeros(1)))) / 4257
-    gyarea = np.diff(np.concatenate((k[:, 1], np.zeros(1)))) / 4257
+    gxarea = np.diff(np.concatenate((k[:, 0], np.zeros(1)))) / (GAMMA * 1e-4)
+    gyarea = np.diff(np.concatenate((k[:, 1], np.zeros(1)))) / (GAMMA * 1e-4)
 
     gx, gy, gz = [], [], []
     gz_sign = -1
