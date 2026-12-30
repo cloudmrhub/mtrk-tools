@@ -106,15 +106,15 @@ def reference_scan():
 def one_tr():
     fig, axes, events = figures.plot_block(
         "block_TR", "tse_tr.png",
-        "One TR of the TSE part: the echo trains of all slices and recovery",
+        "One TR of the TSE part: the echo trains of all slices",
         unit=1e6, unit_name="s")
     headroom(axes[0])
     # the even-numbered slices first; the labels alternate between two lines
     n = mtrk["infos"]["slices"]
     order = [*range(2, n + 1, 2), *range(1, n + 1, 2)]
     for i, (time, number) in enumerate(zip(rf_times(events, "rf_fatsat"), order)):
-        label(axes[0], time / 1e6, f"slice {number}", line=i % 2)
-    label(axes[0], 2, "recovery until TR = 6.55 s")
+        label(axes[0], time / 1e6, f"slice {number}")
+    label(axes[0], 6.5, "TR = 6.55 s", ha="right")
     fig.savefig(DOC / "tse_tr.png", dpi=150)
 
 

@@ -551,6 +551,7 @@ def tse_generator(
                        rspacing)])])
         main_steps.append(loop(3, n_slices, "block_ref_slice"))
 
+    tr_rest_us = tr_us - n_slices * (tr_us // (10 * n_slices) * 10)
     for suffix in ("", "_dummy"):
         def strip(steps):
             return [s for s in steps if not (suffix and s.action == "adc")]
@@ -575,13 +576,22 @@ def tse_generator(
         parts.append(window("block_end" + suffix, "Spoiler", end_spoiler,
                             end_us))
         block("block_slice" + suffix, "Echo train" + suffix, parts)
-        block("block_TR" + suffix, "Running TR" + suffix, [
-            loop(3, n_slices, "block_slice" + suffix),
+        # the slices are spread evenly over TR: each is followed by a delay
+        block("block_slot" + suffix, "Slice" + suffix, [
+            RunBlock(block="block_slice" + suffix),
             RunBlock(block="block_recovery")])
+        block("block_TR" + suffix, "Running TR" + suffix, [
+            loop(3, n_slices, "block_slot" + suffix),
+            *([RunBlock(block="block_tr_rest")] if tr_rest_us else [])])
 
-    recovery = add_equation("equation_tr_delay",
-                            f"set(TR) - {n_slices * slot_us}")
-    block("block_recovery", "Waiting until TR", [Mark(time=recovery)])
+    # a slot is TR/n_slices, rounded down to 10 us; the rest follows the last one
+    slot_equation = f"int(set(TR)/{10 * n_slices})*10"
+    recovery = add_equation("equation_tr_delay", f"{slot_equation} - {slot_us}")
+    block("block_recovery", "Waiting for the next slice", [Mark(time=recovery)])
+    if tr_rest_us:
+        rest = add_equation("equation_tr_rest",
+                            f"set(TR) - {n_slices}*{slot_equation}")
+        block("block_tr_rest", "Waiting until TR", [Mark(time=rest)])
     if dummies > 0:
         main_steps.append(loop(2, dummies, "block_TR_dummy"))
     main_steps.append(loop(2, n_shots, "block_TR"))

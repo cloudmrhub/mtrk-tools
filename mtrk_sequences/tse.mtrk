@@ -628,6 +628,25 @@
                 "action": "submit"
             }]
         },
+        "block_slot": {
+            "print_counter": "on",
+            "print_message": "Slice",
+            "steps": [{
+                "action": "init",
+                "gradients": "logical"
+            },
+            {
+                "action": "run_block",
+                "block": "block_slice"
+            },
+            {
+                "action": "run_block",
+                "block": "block_recovery"
+            },
+            {
+                "action": "submit"
+            }]
+        },
         "block_TR": {
             "print_counter": "on",
             "print_message": "Running TR",
@@ -641,12 +660,8 @@
                 "range": 4,
                 "steps": [{
                     "action": "run_block",
-                    "block": "block_slice"
+                    "block": "block_slot"
                 }]
-            },
-            {
-                "action": "run_block",
-                "block": "block_recovery"
             },
             {
                 "action": "submit"
@@ -1023,6 +1038,25 @@
                 "action": "submit"
             }]
         },
+        "block_slot_dummy": {
+            "print_counter": "on",
+            "print_message": "Slice_dummy",
+            "steps": [{
+                "action": "init",
+                "gradients": "logical"
+            },
+            {
+                "action": "run_block",
+                "block": "block_slice_dummy"
+            },
+            {
+                "action": "run_block",
+                "block": "block_recovery"
+            },
+            {
+                "action": "submit"
+            }]
+        },
         "block_TR_dummy": {
             "print_counter": "on",
             "print_message": "Running TR_dummy",
@@ -1036,12 +1070,8 @@
                 "range": 4,
                 "steps": [{
                     "action": "run_block",
-                    "block": "block_slice_dummy"
+                    "block": "block_slot_dummy"
                 }]
-            },
-            {
-                "action": "run_block",
-                "block": "block_recovery"
             },
             {
                 "action": "submit"
@@ -1049,7 +1079,7 @@
         },
         "block_recovery": {
             "print_counter": "on",
-            "print_message": "Waiting until TR",
+            "print_message": "Waiting for the next slice",
             "steps": [{
                 "action": "init",
                 "gradients": "logical"
@@ -1566,7 +1596,7 @@
             "equation": "0.6158112276686304*((-75+(ctr(4)+1)*10+ctr(2)+int(ctr(2)/10)*(143-((ctr(4)+1)+1)*1-10-(ctr(4)+1)*10)-(-71)+286)%143+(-71))"
         },
         "equation_tr_delay": {
-            "equation": "set(TR) - 689440"
+            "equation": "int(set(TR)/40)*10 - 172360"
         }
     }
 }

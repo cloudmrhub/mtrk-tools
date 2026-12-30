@@ -88,7 +88,9 @@ The flip angles of the reference scan (90°, 100°, 20°) are fixed.
   slice (see below).
 - **Dummy TRs** without ADC to approach the steady state.
 - **Interleaved multislice acquisition:** all slices are acquired in every TR,
-  the even-numbered ones first (slices 2, 4, 1, 3 with four slices).
+  the even-numbered ones first (slices 2, 4, 1, 3 with four slices). They are
+  spread evenly over TR, one every `TR / n_slices` (1.6375 s by default), so that
+  a slice has time to recover from the pulses of its neighbours.
 - **SPAIR fat suppression:** hyperbolic secant inversion of the fat resonance
   (-3.3 ppm), followed by a spoiler; the excitation follows about 61 ms after it.
 - **Saturation band** with its own SLR pulse, followed by spoilers on all axes.
@@ -143,7 +145,7 @@ line +7 down to line -56, so the k-space center is the 8th line.
 
 ### One TR of the TSE scan
 
-The echo trains of the four slices, then recovery until TR = 6.55 s.
+The echo trains of the four slices, one every 1.6375 s, TR = 6.55 s.
 
 ![RF, gradient and ADC events of one TR](doc/tse_tr.png)
 
