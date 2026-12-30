@@ -122,6 +122,9 @@ Three gradient echoes in the middle of a train.
 `sim_brain_mprage.jl` reads `mprage.mtrk`, simulates it with KomaMRI on a 3D
 brain phantom with one receive coil and reconstructs the slab.
 
+The images are reconstructed with `reconstruct_with_labels` of KomaMRI, see
+`recon_helpers.jl`.
+
 ```bash
 julia --project=<KomaInterface.jl> sim_brain_mprage.jl     # in mtrk_sequences
 ```

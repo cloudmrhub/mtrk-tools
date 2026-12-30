@@ -17,13 +17,13 @@
 # Packages
 # ============================================================================
 using KomaMRI
-using FFTW
 using LinearAlgebra
 using Random
 using ImageView, Images
 using KomaInterface
 using NIfTI
 using CUDA
+include(joinpath(@__DIR__, "recon_helpers.jl"))
 
 # ============================================================================
 # Sequence and scanner
@@ -208,26 +208,13 @@ end
 # ============================================================================
 # Reconstruction
 # ============================================================================
-# Fermi filter against ringing from the edges of k-space. r is the distance from
-# the k-space center, 1 at the edge along each axis.
-fermi_radius = 0.9   # r at which the filter is 0.5
-fermi_width  = 0.05  # width of the transition, smaller is sharper
-ky = ((1:n_pe) .- (n_pe÷2 + 1)) ./ (n_pe/2)
-kx = ((1:nro)  .- (nro + 1)/2)  ./ (nro/2)
-r = [sqrt(y^2 + x^2) for y in ky, x in kx]
-fermi = Float32.(1 ./ (1 .+ exp.((r .- fermi_radius) ./ fermi_width)))
-
-# zero-fill the phase encoding direction to square pixels
-npe = round(Int, n_pe*base_res/n_y_fov)
-kzf = zeros(ComplexF32, npe, nro, ncoils, nslices)
-kzf[(1:n_pe) .+ (npe÷2 - n_pe÷2), :, :, :] .= kspace .* fermi
-
-images = fftshift(fft(kzf, (1,2)), (1,2))
-# remove the oversampling in both directions
-rows = (1:base_res) .+ (npe÷2 - base_res÷2)
-cols = (1:base_res) .+ (nro÷2 - base_res÷2)
-images = images[rows, cols, :, :]
-image = sqrt.(dropdims(sum(abs2, images; dims=3); dims=3)) # root sum of squares
+# KomaMRI has no GRAPPA: hand the filled k-space to its reconstruction as a fully
+# sampled scan. The last profile is one of the imaging scan.
+data = fermi_filter!(complete_raw(raw, raw.profiles[end], kspace))
+# the encoded phase FOV is larger than the image (phase oversampling): zero-fill
+# to square pixels, and keep the central base_res rows
+phase_matrix!(data, round(Int, n_pe*base_res/n_y_fov))
+image = reconstruct_images(data; ny=base_res)
 
 # ============================================================================
 # Display and save

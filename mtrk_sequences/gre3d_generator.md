@@ -63,6 +63,9 @@ The first 12 ms of a TR.
 with one receive coil and reconstructs the slab. The phantom has no T2*
 decay or field inhomogeneity, only the fat shift.
 
+The images are reconstructed with `reconstruct_with_labels` of KomaMRI, see
+`recon_helpers.jl`.
+
 ```bash
 julia --project=<KomaInterface.jl> sim_brain_gre3d.jl     # in mtrk_sequences
 python doc/make_gre3d_figures.py                          # figures of this file

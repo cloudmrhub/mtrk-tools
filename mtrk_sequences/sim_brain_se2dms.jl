@@ -6,12 +6,12 @@
 # The matrix size and the slice geometry are read from the mtrk file.
 
 using KomaMRI
-using FFTW
 using Random
 using ImageView, Images
 using KomaInterface
 using NIfTI
 using CUDA
+include(joinpath(@__DIR__, "recon_helpers.jl"))
 
 # ============================================================================
 # Sequence and scanner
@@ -77,22 +77,8 @@ raw = simulate(obj, seq, sys; sim_params)
 # ============================================================================
 # Reconstruction
 # ============================================================================
-# one readout per line and slice: lines (outer loop), then the slices of a TR,
-# the odd ones first
-n_pe = seq.DEF["Ny"]
-base_res = seq.DEF["Nx"]
-nro = mtrk["settings"]["readout_os"]*base_res # samples with oversampling
-length(raw.profiles) == n_pe*nslices ||
-    error("$(length(raw.profiles)) readouts, expected $(n_pe*nslices)")
-kspace = zeros(ComplexF32, n_pe, nro, nslices)
-order = [1:2:nslices; 2:2:nslices] # slices, from low to high z
-for line in 1:n_pe, (shot, slice) in enumerate(order)
-    kspace[line, :, slice] = raw.profiles[(line-1)*nslices + shot].data[:, 1]
-end
-
-image = fftshift(fft(kspace, (1,2)), (1,2)) # 2D transform of each slice
-# remove the readout oversampling
-image = abs.(image[:, (1:base_res) .+ (nro - base_res)÷2, :])
+# KomaMRI's reconstruction tells the slices apart by their labels
+image = reconstruct_images(raw)
 
 # ============================================================================
 # Display and save

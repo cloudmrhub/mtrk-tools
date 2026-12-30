@@ -65,6 +65,9 @@ The first 30 ms of a TR; nothing happens in the rest of it.
 `sim_brain_se3d.jl` simulates the sequence with KomaMRI on a 3D brain phantom
 with one receive coil and reconstructs the slab.
 
+The images are reconstructed with `reconstruct_with_labels` of KomaMRI, see
+`recon_helpers.jl`.
+
 ```bash
 julia --project=<KomaInterface.jl> sim_brain_se3d.jl     # in mtrk_sequences
 python doc/make_se3d_figures.py                          # figures of this file

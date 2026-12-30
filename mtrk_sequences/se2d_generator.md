@@ -68,10 +68,7 @@ The first 30 ms of a TR; nothing happens in the rest of it.
 
 `sim_brain_se2d.jl` reads `se2d.mtrk`, simulates it with KomaMRI on a slice of
 the 3D brain phantom with one receive coil. For the reconstruction the samples are placed by their
-k-space trajectory with `reconstruct_with_labels` of KomaMRI. A comparison with
-the previous Fourier transform of the same data:
-
-![Previous and new reconstruction](recon_compare_se2d.png)
+k-space trajectory with `reconstruct_with_labels` of KomaMRI.
 
 ```bash
 julia --project=<KomaInterface.jl> sim_brain_se2d.jl     # in mtrk_sequences

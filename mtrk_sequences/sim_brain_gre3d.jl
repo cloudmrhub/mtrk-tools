@@ -6,12 +6,12 @@
 # The matrix size and the slice geometry are read from the mtrk file.
 
 using KomaMRI
-using FFTW
 using Random
 using ImageView, Images
 using KomaInterface
 using NIfTI
 using CUDA
+include(joinpath(@__DIR__, "recon_helpers.jl"))
 
 # ============================================================================
 # Sequence and scanner
@@ -79,33 +79,11 @@ raw = simulate(obj, seq, sys; sim_params)
 # ============================================================================
 # Reconstruction
 # ============================================================================
-# one readout per phase-encoding line (the dummy TRs have none): partitions (outer loop), lines
-n_pe, n_z = seq.DEF["Ny"], seq.DEF["Nz"]
-base_res = seq.DEF["Nx"]
-nro = mtrk["settings"]["readout_os"]*base_res # samples with oversampling
-length(raw.profiles) == n_pe*n_z ||
-    error("$(length(raw.profiles)) readouts, expected $(n_pe*n_z)")
-kspace = zeros(ComplexF32, n_pe, nro, n_z)
-for part in 1:n_z, line in 1:n_pe
-    kspace[line, :, part] = raw.profiles[(part-1)*n_pe + line].data[:, 1]
-end
-
-# The centers of an even number of partitions lie half a partition off the grid
-# of the Fourier transform: a linear phase along kz moves the grid onto them
 n_keep = mtrk["settings"]["partitions"] # without the oversampling
-shift = iseven(n_keep) ? 0.5 : 0.0 # in partitions
-kz_index = (0:n_z-1) .- n_z÷2
-kspace .*= reshape(ComplexF32.(cispi.(2 .* kz_index .* shift ./ n_z)), 1, 1, :)
+dz = 1e-3*mtrk["infos"]["dz"]           # partition thickness [m]
 
-# 2D transform in plane; along z the inverse transform, so that the partitions
-# are ordered from low to high z
-image = fftshift(fft(kspace, (1,2)), (1,2))
-image = fftshift(ifft(ifftshift(image, 3), 3), 3)
-# remove the readout oversampling
-image = abs.(image[:, (1:base_res) .+ (nro - base_res)÷2, :])
-# and the partition oversampling
-first_part = round(Int, -(n_keep-1)/2 - shift) + n_z÷2 + 1
-image = image[:, :, first_part:first_part+n_keep-1]
+data = half_partition_shift!(deepcopy(raw), n_keep, dz)
+image = keep_partitions(reconstruct_images(data), n_keep)
 
 # ============================================================================
 # Display and save

@@ -10,12 +10,12 @@
 # Packages
 # ============================================================================
 using KomaMRI
-using FFTW
 using Random
 using ImageView, Images
 using KomaInterface
 using NIfTI
 using CUDA
+include(joinpath(@__DIR__, "recon_helpers.jl"))
 
 # ============================================================================
 # Sequence and scanner
@@ -89,55 +89,17 @@ raw = simulate(obj, seq, sys; sim_params)
 # ============================================================================
 # Reconstruction
 # ============================================================================
-# The readouts are in acquisition order: partitions (outer loop), lines; the
-# dummy TRs have no ADC. Counter n of a loop is at k = n - size÷2.
 cfg = mtrk["settings"]
-Ny, Npar = seq.DEF["Ny"], seq.DEF["Nz"] # encoded sizes
-Nro = cfg["readout_os"]*seq.DEF["Nx"]
-# the echo is asymmetric: the first samples of the full readout are missing
-Nacq = cfg["readout_os"]*(cfg["pre_echo"] + seq.DEF["Nx"]÷2)
-length(raw.profiles) == Ny*Npar ||
-    error("$(length(raw.profiles)) readouts, expected $(Ny*Npar)")
-acq = zeros(ComplexF32, Ny, Nro, Npar) # lines, readout, partitions
-for partition in 1:Npar, line in 1:Ny
-    acq[line, Nro-Nacq+1:Nro, partition] = raw.profiles[(partition-1)*Ny + line].data[:, 1]
-end
+nslices = cfg["partitions"]              # without the oversampling
+dz = 1e-3*mtrk["infos"]["dz"]            # partition thickness [m]
 
-# ============================================================================
-# Fermi filter and Fourier transform
-# ============================================================================
-# Fermi filter against ringing from the edges of k-space. r is the distance from
-# the k-space center, 1 at the edge along each axis.
-fermi_radius = 0.9   # r at which the filter is 0.5
-fermi_width  = 0.05  # width of the transition, smaller is sharper
-# k = 0 is sample n/2+1 of the phase encoding directions; the readout samples lie
-# symmetrically around it, at the middle of their dwell times. The missing part
-# of the echo stays zero (zero filling).
-ky = ((1:Ny)   .- (Ny÷2 + 1))   ./ (Ny/2)
-kx = ((1:Nro)  .- (Nro + 1)/2)  ./ (Nro/2)
-kz = ((1:Npar) .- (Npar÷2 + 1)) ./ (Npar/2)
-r = [sqrt(y^2 + x^2 + z^2) for y in ky, x in kx, z in kz]
-fermi = Float32.(1 ./ (1 .+ exp.((r .- fermi_radius) ./ fermi_width)))
+# the sorted k-space, saved below; the missing part of the asymmetric echo is zero
+acq = cartesian_kspace(raw, cfg["readout_os"]*seq.DEF["Nx"], seq.DEF["Ny"],
+                       seq.DEF["Nz"]; is3D=true)
 
-# The slice centers of an even number of partitions lie half a partition off the
-# grid of the Fourier transform: a linear phase along kz moves the grid onto them
-nslices = cfg["partitions"]
-shift = iseven(nslices) ? 0.5 : 0.0 # in partitions
-kz_index = (0:Npar-1) .- Npar÷2
-kspace = acq .* fermi .* reshape(ComplexF32.(cispi.(2 .* kz_index .* shift ./ Npar)), 1, 1, :)
-
-# 2D transform in plane; along z the inverse transform, so that the slices are
-# ordered from low to high z
-image = fftshift(fft(kspace, (1,2)), (1,2))
-image = fftshift(ifft(ifftshift(image, 3), 3), 3)
-image = image[:, Nro÷4+1:3Nro÷4, :] # the readout is oversampled by 2, keep the central half
-
-# ============================================================================
-# Slice oversampling
-# ============================================================================
-# keep the partitions of the excited slab
-first_slice = round(Int, -(nslices-1)/2 - shift) + Npar÷2 + 1
-image = image[:, :, first_slice:first_slice+nslices-1]
+data = fermi_filter!(deepcopy(raw))
+half_partition_shift!(data, nslices, dz)
+image = keep_partitions(reconstruct_images(data), nslices)
 
 # ============================================================================
 # Display and save

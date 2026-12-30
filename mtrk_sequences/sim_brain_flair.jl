@@ -17,12 +17,12 @@
 # Packages
 # ============================================================================
 using KomaMRI
-using FFTW
 using Random
 using ImageView, Images
 using KomaInterface
 using NIfTI
 using CUDA
+include(joinpath(@__DIR__, "recon_helpers.jl"))
 
 # ============================================================================
 # Sequence and scanner
@@ -116,46 +116,14 @@ raw = simulate(obj, seq, sys; sim_params)
 # ============================================================================
 # Reconstruction
 # ============================================================================
-# Sort the echoes into k-space. The profiles are in acquisition order:
-# concatenation, shot, slice within the concatenation, echo (dummies have no ADC).
-# The line of echo e and shot s, relative to the center, is given by the phase
-# encoding equation of the echo: (first + s + int(s/na)*jump)
-ordering = map(0:etl-1) do e
-    m = match(r"\((-?\d+)\+ctr\(2\)\+int\(ctr\(2\)/(\d+)\)\*\((-?\d+)\)\)",
-              mtrk["equations"]["equation_pe_$e"]["equation"])
-    parse.(Int, (m[1], m[2], m[3]))
-end
-length(raw.profiles) == nconc*nshots*nper*etl ||
-    error("$(length(raw.profiles)) readouts, expected $(nconc*nshots*nper*etl)")
 nro = size(raw.profiles[1].data, 1)
-acq = zeros(ComplexF32, nlines, nro, nslices) # lines, readout, slices
-profile = 0
-for conc in 0:nconc-1, shot in 0:nshots-1, slot in 0:nper-1, echo in 1:etl
-    global profile += 1
-    first, na, jump = ordering[echo]
-    line = first + shot + (shot÷na)*jump + nlines÷2 + 1
-    slice = slot*nconc + conc + 1
-    acq[line, :, slice] = raw.profiles[profile].data[:, 1]
-end
+# the sorted k-space, saved below
+acq = cartesian_kspace(raw, nro, nlines, nslices; is3D=false)
 
-# Fermi filter against ringing from the edges of k-space. r is the distance from
-# the k-space center, 1 at the edge along each axis.
-fermi_radius = 0.9   # r at which the filter is 0.5
-fermi_width  = 0.05  # width of the transition, smaller is sharper
-# k = 0 is sample n/2+1 of the phase encoding direction; the readout samples lie
-# symmetrically around it, at the middle of their dwell times
-ky = ((1:nlines) .- (nlines÷2 + 1)) ./ (nlines/2)
-kx = ((1:nro)    .- (nro + 1)/2)    ./ (nro/2)
-r = [sqrt(y^2 + x^2) for y in ky, x in kx]
-fermi = Float32.(1 ./ (1 .+ exp.((r .- fermi_radius) ./ fermi_width)))
-
-# zero-fill the phase encoding direction to square pixels (the FOV is square)
-npe = max(nlines, nro÷2) # the readout is oversampled by 2
-kspace = zeros(ComplexF32, npe, nro, nslices)
-kspace[(1:nlines) .+ (npe÷2 - nlines÷2), :, :] .= acq .* fermi
-
-image = fftshift(fft(kspace, (1,2)), (1,2)) # 2D transform of each slice
-image = image[:, nro÷4+1:3nro÷4, :] # the readout is oversampled by 2, keep the central half
+data = fermi_filter!(deepcopy(raw))
+# more lines than acquired, to square pixels (the FOV is square)
+phase_matrix!(data, max(nlines, seq.DEF["Nx"]))
+image = reconstruct_images(data)
 
 # ============================================================================
 # Display and save

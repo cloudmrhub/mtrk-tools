@@ -159,6 +159,9 @@ one at the effective TE.
 KomaMRI on a 3D brain phantom (with 3 T relaxation times and fat off resonance)
 and reconstructs the images:
 
+The images are reconstructed with `reconstruct_with_labels` of KomaMRI, see
+`recon_helpers.jl`.
+
 ```bash
 julia --project=<KomaInterface.jl> sim_brain_flair.jl     # in mtrk_sequences
 ```
