@@ -21,7 +21,7 @@ sequence = tse_generator(accel=1, sat_band=False)   # returns a PulseSequence
 ```
 
 With the default parameters the sequence has 11 shots of 13 echoes, an effective
-TE of 55.12 ms and takes 1:19 min plus 0.53 s for the reference scan.
+TE of 55.12 ms and takes 1:19 min plus 1.06 s for the reference scan.
 
 The waveform, RF pulse and file-entry helpers are in `sequence_helpers.py`.
 
@@ -38,7 +38,7 @@ Flip angles are rounded to whole degrees in the file.
 | `phase_resolution` | 0.75 | Phase-encoding lines in the field of view, relative to `base_resolution` (204 lines) | |
 | `phase_oversampling` | 0.38 | Additional encoded field of view along the phase encoding direction, as a fraction | |
 | `fov_mm` | 140 | Field of view along the readout | |
-| `n_slices` | 2 | Number of slices | At least 1; all have to fit into TR |
+| `n_slices` | 4 | Number of slices | At least 1; all have to fit into TR |
 | `slice_thickness_mm` | 3 | Slice thickness | |
 | `slice_gap_mm` | 0.3 | Gap between neighboring slices | |
 | `dwell_us` | 12.4 | Dwell time of a pixel; the ADC dwell time is half of it. The default gives 297 Hz/pixel | |
@@ -88,7 +88,7 @@ The flip angles of the reference scan (90°, 100°, 20°) are fixed.
   slice (see below).
 - **Dummy TRs** without ADC to approach the steady state.
 - **Interleaved multislice acquisition:** all slices are acquired in every TR,
-  the even-numbered ones first (slice 2, then slice 1 with two slices).
+  the even-numbered ones first (slices 2, 4, 1, 3 with four slices).
 - **SPAIR fat suppression:** hyperbolic secant inversion of the fat resonance
   (-3.3 ppm), followed by a spoiler; the excitation follows about 61 ms after it.
 - **Saturation band** with its own SLR pulse, followed by spoilers on all axes.
@@ -127,7 +127,7 @@ line, and `sim_brain_tse.jl` shows the full reconstruction.
 
 ### Whole sequence
 
-The reference scan of both slices (0.53 s) comes first, followed by one dummy TR
+The reference scan of all four slices (1.06 s) comes first, followed by one dummy TR
 without ADC and the 11 TRs of the TSE scan.
 
 ![Overview of the whole sequence](doc/tse_overview.png)
@@ -143,7 +143,7 @@ line +7 down to line -56, so the k-space center is the 8th line.
 
 ### One TR of the TSE scan
 
-The echo trains of the two slices, then recovery until TR = 6.55 s.
+The echo trains of the four slices, then recovery until TR = 6.55 s.
 
 ![RF, gradient and ADC events of one TR](doc/tse_tr.png)
 
@@ -169,9 +169,9 @@ julia --project=<KomaInterface.jl> sim_brain_tse.jl     # in mtrk_sequences
 The script needs the Julia environment of KomaInterface.jl. It saves the images
 as NIfTI files next to itself.
 
-![Simulated TSE images of the two slices](doc/tse_sim_result.png)
+![Simulated TSE images of the four slices](doc/tse_sim_result.png)
 
-The two slices of the default protocol.
+The four slices of the default protocol.
 
 ## Figures
 

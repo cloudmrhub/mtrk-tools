@@ -139,6 +139,9 @@ def fillSequence(sequence_data,
     infos = sequence_data.infos
     fovs = infos.fov if isinstance(infos.fov, list) else [infos.fov, infos.fov]
     fov_x, fov_y = fovs[0]*1e-3, fovs[1]*1e-3
+    # With phase oversampling, the settings give the lines which cover "fov"
+    # (pe_lines_fov); all "pelines" lines together encode a larger FOV
+    fov_y *= infos.pelines / getattr(sequence_data.settings, "pe_lines_fov", infos.pelines)
     if infos.is3D:
         # the encoded volume, including any slice oversampling
         fov_z = (fovs[2] if len(fovs) > 2 else infos.slices*infos.dz)*1e-3

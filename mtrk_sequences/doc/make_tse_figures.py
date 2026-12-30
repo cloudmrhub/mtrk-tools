@@ -67,7 +67,7 @@ def overview():
     zoom = parts[0][3] + .6                    # reference scan and a bit more
     fig = plt.figure(figsize=(14, 7), layout="constrained")
     titles = ("Whole sequence",
-              f"The first {zoom:.1f} s: reference scan of both slices, "
+              f"The first {zoom:.1f} s: reference scan of all slices, "
               "then the first dummy TR (no ADC)")
     for panel, title, right in zip(fig.subfigures(2, 1), titles,
                                    (time / 1e6, zoom)):
@@ -106,12 +106,14 @@ def reference_scan():
 def one_tr():
     fig, axes, events = figures.plot_block(
         "block_TR", "tse_tr.png",
-        "One TR of the TSE part: the echo trains of both slices and recovery",
+        "One TR of the TSE part: the echo trains of all slices and recovery",
         unit=1e6, unit_name="s")
     headroom(axes[0])
-    first, second = rf_times(events, "rf_fatsat")
-    label(axes[0], first / 1e6, "slice 2")
-    label(axes[0], second / 1e6 + .15, "slice 1")
+    # the even-numbered slices first; the labels alternate between two lines
+    n = mtrk["infos"]["slices"]
+    order = [*range(2, n + 1, 2), *range(1, n + 1, 2)]
+    for i, (time, number) in enumerate(zip(rf_times(events, "rf_fatsat"), order)):
+        label(axes[0], time / 1e6, f"slice {number}", line=i % 2)
     label(axes[0], 2, "recovery until TR = 6.55 s")
     fig.savefig(DOC / "tse_tr.png", dpi=150)
 

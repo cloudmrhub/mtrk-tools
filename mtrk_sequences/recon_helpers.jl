@@ -35,10 +35,12 @@ the readout trajectory are those of the profile template.
 function complete_raw(raw, template, kspace)
     ny, _, _, nslices = size(kspace)
     full = deepcopy(raw)
+    # KomaMRI scales the trajectory by the recon size, which it rounds up to even
+    matrix = raw.params["reconSize"][2]
     empty!(full.profiles)
     for slice in 1:nslices, line in 1:ny
         p = deepcopy(template)
-        p.traj[2, :] .= Float32((line - 1 - ny÷2)/ny)
+        p.traj[2, :] .= Float32((line - 1 - ny÷2)/matrix)
         p.data = ComplexF32.(kspace[line, :, :, slice])
         p.head.idx.kspace_encode_step_1 = line - 1
         p.head.idx.slice = slice - 1
@@ -99,7 +101,7 @@ function cartesian_kspace(raw, nro, ny, nz; is3D)
     kspace = zeros(ComplexF32, ny, nro, nz)
     for p in raw.profiles
         columns = round.(Int, p.traj[1, :] .* nro .+ (nro + 1)/2)
-        line = round(Int, p.traj[2, 1] * ny) + ny÷2 + 1
+        line = round(Int, p.traj[2, 1] * raw.params["reconSize"][2]) + ny÷2 + 1
         third = is3D ? round(Int, p.traj[3, 1] * nz) + nz÷2 + 1 : Int(p.head.idx.slice) + 1
         kspace[line, columns, third] = p.data[:, 1]
     end

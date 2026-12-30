@@ -86,7 +86,7 @@ def tse_generator(
     phase_resolution: float = 0.75,
     phase_oversampling: float = 0.38,
     fov_mm: float = 140,
-    n_slices: int = 2,
+    n_slices: int = 4,
     slice_thickness_mm: float = 3,
     slice_gap_mm: float = 0.3,
     te_us: int = 55000,
