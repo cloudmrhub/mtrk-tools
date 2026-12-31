@@ -12,6 +12,7 @@
         "description": "MiniFlash equivalent",
         "slices": 1,
         "fov": 300,
+        "dz": 5,
         "pelines": 128,
         "seqstring": "YARRA",
         "reconstruction": "%SiemensIceProgs%\\IceProgram2D"
@@ -136,7 +137,7 @@
                 "mdh": {
                         "line": {
                             "type": "counter",
-                            "counter": 1
+                            "counter": 2
                         },
                         "first_scan_slice": {
                             "type": "counter",
